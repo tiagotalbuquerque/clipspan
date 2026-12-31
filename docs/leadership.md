@@ -1,5 +1,7 @@
 # Última etapa: liderança no Hermes
 
+**Candidata local 0.3.0-rc.1:** veja [troca pelo navegador e limites](operator-switch.md). O fluxo `switch:` é independente da antiga extensão e do vínculo abaixo. Não instalar em produção.
+
 **Na prévia 0.2.1, use somente um perfil já vinculado.** Criação e transferência descritas abaixo exigem recursos de laboratório ausentes no pacote. Se precisar delas, pare antes de ativar.
 
 O passo não transfere cargos ao instalar, abrir a tela, conectar ou criar perfil. Escolha um tenant e salve a rota desligada. Clique em **Identificar liderança atual**. O worker pagina os agentes da empresa, ignora encerrados/rejeitados e exige um único `role: ceo` operacional. Não escolhe pelo nome nem divulga a equipe. Informe o nome exato de um perfil autorizado ou crie um isolado. Configure modelo e gateway antes do teste. Para um CEO externo existente, valide o vínculo atual, sem copiar instruções nem alterar cargos.

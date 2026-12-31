@@ -1,7 +1,7 @@
 export default {
   id: 'clipspan',
   apiVersion: 1,
-  version: '0.2.1',
+  version: '0.3.0-rc.1',
   displayName: 'Clipspan',
   description: 'Sync selected Paperclip companies with a dedicated Hermes board.',
   author: 'Clipspan contributors',
@@ -58,10 +58,13 @@ export default {
         description: 'Para configurar por nome, abra Clipspan na barra lateral.',
       },
       localGrant: {
-        type: 'string', format: 'uuid', title: 'Vínculo local temporário do grupo',
+        type: 'string',
+        format: 'uuid',
+        title: 'Vínculo local temporário do grupo',
       },
       linkApproval: {
-        type: 'string', pattern: '^[a-f0-9]{64}$',
+        type: 'string',
+        pattern: '^[a-f0-9]{64}$',
         title: 'Revisão autorizada pelo administrador na etapa de liderança',
       },
       instructions: {
@@ -90,6 +93,12 @@ export default {
         description:
           'Use o endereço do painel acessível ao servidor Paperclip, não o endereço do agente.',
       },
+      switchKey: {
+        type: 'string',
+        format: 'secret-ref',
+        title: 'Segredo exclusivo do gateway do CEO (versão fixa)',
+      },
+      switchGateway: { type: 'string', title: 'Rota local reservada do CEO' },
       token: {
         type: 'string',
         format: 'secret-ref',

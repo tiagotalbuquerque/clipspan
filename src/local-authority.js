@@ -21,12 +21,15 @@ async function socket(home, companyId) {
 }
 
 export async function challenge(home, scope) {
+  return (await pairedRequest(home, scope, '/check', scope)).lease
+}
+export async function pairedRequest(home, scope, path, payload) {
   const socketPath = await socket(home, scope.companyId)
   return new Promise((resolve, reject) => {
     const req = request(
       {
         socketPath,
-        path: '/check',
+        path,
         method: 'POST',
         agent: false,
         signal: AbortSignal.timeout(4500),
@@ -34,16 +37,17 @@ export async function challenge(home, scope) {
       },
       (res) => {
         let body = ''
+        res.setEncoding('utf8')
         res.on('error', reject)
         res.on('data', (chunk) => {
           body += chunk
-          if (body.length > 256) req.destroy(Error())
+          if (body.length > 120000) req.destroy(Error())
         })
         res.on('end', () => {
           try {
             const { lease } = JSON.parse(body)
             if (res.statusCode !== 200 || !/^[a-f0-9]{64}$/.test(lease)) throw Error()
-            resolve(lease)
+            resolve(JSON.parse(body))
           } catch (e) {
             reject(e)
           }
@@ -51,7 +55,7 @@ export async function challenge(home, scope) {
       },
     )
     req.on('error', reject)
-    req.end(JSON.stringify(scope))
+    req.end(JSON.stringify(payload))
   })
 }
 
@@ -89,6 +93,17 @@ export function localAuthority(ctx, home = fileURLToPath(new URL('../', import.m
           }
         }
         const agent = agents.find((a) => a.id === target)
+        for (const other of agents) {
+          if (other.id === target || other.adapterType !== 'hermes_gateway') continue
+          if (
+            decodeURIComponent(new URL(other.adapterConfig.apiBaseUrl).pathname).replace(
+              /\/+$/,
+              '',
+            ) ===
+            '/p/' + profile
+          )
+            throw Error()
+        }
         if (
           agent?.role !== 'ceo' ||
           agent.lifecycleState !== 'ready' ||

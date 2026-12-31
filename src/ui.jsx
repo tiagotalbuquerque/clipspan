@@ -1,6 +1,88 @@
 import React from 'react'
 import { dashboardAddress } from './dashboard.js'
 import { LeadershipStep } from './leadership-step.jsx'
+import { reviewSwitch } from './operator.js'
+function SwitchStep({ plugin, companyId }) {
+  const [profile, edit] = React.useState(''),
+    [plan, set] = React.useState(null),
+    [accepted, accept] = React.useState(false),
+    [busy, lock] = React.useState(false),
+    [message, say] = React.useState('')
+  async function run(op) {
+    if (busy) return
+    lock(true)
+    say('')
+    try {
+      if (op === 'review') set(await reviewSwitch(plugin, companyId, profile))
+      else if (op === 'cancel') {
+        await plan.cancel()
+        set(null)
+      } else if (accepted && op === 'approve') {
+        await plan.approve(true)
+        set({ ...plan, applied: true })
+        say(
+          'Troca verificada. Antes de sair, decida se deseja reverter. Para liberar cartões, confirme o vínculo separadamente.',
+        )
+      } else if (accepted && op === 'undo') {
+        await plan.undo(true)
+        set(null)
+        say('Adaptador e SOUL.md restaurados. Cartões desligados.')
+      }
+    } catch {
+      set(null)
+      say(
+        'Não foi possível confirmar. Não repita. Confira histórico, autorização, perfil e cópia de SOUL.md.',
+      )
+    } finally {
+      accept(false)
+      lock(false)
+    }
+  }
+  return (
+    <fieldset disabled={busy}>
+      <legend>Migrar o mesmo CEO · teste local</legend>
+      {!plan ? (
+        <>
+          <label>
+            Perfil reservado <input value={profile} onChange={(e) => edit(e.target.value)} />
+          </label>
+          <button type="button" disabled={!profile} onClick={() => run('review')}>
+            Revisar migração
+          </button>
+        </>
+      ) : (
+        <>
+          <p>
+            {plan.name} · process → {plan.gateway} · {plan.profile}
+          </p>
+          <p>
+            AGENTS.md em SOUL.md. A prévia vale cinco minutos. A reversão depende desta tela e do
+            pareamento ativo.
+          </p>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{plan.preview}</pre>
+          <label>
+            <input type="checkbox" checked={accepted} onChange={(e) => accept(e.target.checked)} />{' '}
+            Autorizo {plan.applied ? 'a reversão' : 'esta troca e a restauração em caso de falha'}{' '}
+            nesta empresa.
+          </label>
+          <button
+            type="button"
+            disabled={!accepted}
+            onClick={() => run(plan.applied ? 'undo' : 'approve')}
+          >
+            {plan.applied ? 'Reverter migração' : 'Migrar CEO'}
+          </button>
+          {!plan.applied && (
+            <button type="button" onClick={() => run('cancel')}>
+              Cancelar migração
+            </button>
+          )}
+        </>
+      )}
+      <p role="status">{busy ? 'Verificando…' : message}</p>
+    </fieldset>
+  )
+}
 
 async function api(path, body) {
   const res = await fetch('/api/' + path, {
@@ -518,6 +600,13 @@ function Organization({ org, plugin }) {
                 {!saved.enabled && <p>Os cartões continuam desligados.</p>}
               </aside>
             )}
+            {ready &&
+              saved.localGrant &&
+              !saved.enabled &&
+              saved.switchGateway &&
+              saved.switchKey && (
+                <SwitchStep key={'migration' + key} plugin={plugin} companyId={id} />
+              )}
             {ready && (
               <LeadershipStep
                 key={key}

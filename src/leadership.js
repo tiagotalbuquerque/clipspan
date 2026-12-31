@@ -12,7 +12,7 @@ class Refusal extends Error {}
 function requireThat(ok, message = 'Confira a empresa, o perfil e a autorização do conselho.') {
   if (!ok) throw new Refusal(message)
 }
-function connection(config, companyId) {
+export function connection(config, companyId) {
   const rows = config?.companies?.filter((c) => c.companyId === companyId)
   const base = dashboardAddress(config?.baseUrl)
   requireThat(
@@ -48,7 +48,7 @@ function mapped(gateway) {
   )
   return match[1]
 }
-async function leader(ctx, companyId) {
+export async function leader(ctx, companyId) {
   const seen = new Set(),
     leaders = []
   for (;;) {
@@ -202,6 +202,13 @@ export function registerLeadership(ctx, deps = {}) {
         actor.userId,
     )
     const session = JSON.stringify([companyId, actor.userId])
+    if (typeof op === 'string' && op.startsWith('switch:') && deps.switchAgent) {
+      tickets.delete(session)
+      choices.delete(session)
+      const base = connection(await ctx.config.get(companyId), companyId)
+      await deps.open({ context, base })
+      return deps.switchAgent(params, context, stateKey(companyId))
+    }
     const prior = tickets.get(session)
     if (op === 'confirm' && prior?.ticket === ticket) tickets.delete(session)
     if (op === 'cancel') {

@@ -2,6 +2,7 @@ import { definePlugin, runWorker } from '@paperclipai/plugin-sdk'
 import { paperclip } from './paperclip.js'
 import { registerLeadership } from './leadership.js'
 import { localAuthority } from './local-authority.js'
+import { switchAgent } from './switch-agent.js'
 import { dashboardAddress } from './dashboard.js'
 import { groupClient, groupOffer, pluginHome } from './group.js'
 
@@ -177,6 +178,7 @@ export function makePlugin(deps) {
       })
       const authority = deps?.leadership ?? local
       const leadershipReady = registerLeadership(ctx, {
+        switchAgent: switchAgent(ctx, home),
         ...authority,
         async open(options) {
           const { companyId, tenant } = options.base

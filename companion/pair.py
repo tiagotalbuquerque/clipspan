@@ -2,6 +2,9 @@
 import argparse
 import asyncio
 import fcntl
+import hashlib
+import hmac
+import stat
 import os
 from pathlib import Path
 import re
@@ -67,7 +70,82 @@ async def serve(args):
                 raise web.HTTPForbidden()
             return web.json_response({'lease': lease})
 
-        app = web.Application(client_max_size=2048)
+        app = web.Application(client_max_size=128000)
+        if args.switch_user:
+            if not re.fullmatch('[0-9a-f]{64}', args.agents_sha256 or ''):
+                raise ValueError('Confira o SHA256 de AGENTS.md.')
+            path = Path(get_hermes_home()) / 'SOUL.md'
+            def read(file):
+                with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+                    info = os.fstat(f.fileno())
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                            or info.st_nlink != 1 or info.st_mode & 0o022 or info.st_size > 18000):
+                        raise web.HTTPConflict()
+                    return f.read().decode('utf8')
+
+            def create(file, text):
+                with file.open('xb') as f:
+                    f.write(text.encode())
+                    f.flush()
+                    os.fsync(f.fileno())
+
+            def replace(expected, desired):
+                # Never overwrite a racing writer. Keep displaced files for reconciliation.
+                if read(path) != expected:
+                    raise web.HTTPConflict()
+                temp = path.parent / ('.clipspan-' + secrets.token_hex(16))
+                moved = temp.with_suffix('.displaced')
+                create(temp, desired)
+                os.rename(path, moved)
+                try:
+                    if read(moved) != expected:
+                        raise web.HTTPConflict()
+                    os.link(temp, path)
+                    temp.unlink()
+                except Exception:
+                    if not path.exists():
+                        os.link(moved, path)
+                        moved.unlink()
+                    raise
+                if read(path) != desired or read(moved) != expected:
+                    raise web.HTTPConflict()
+                moved.unlink()
+
+            lock = asyncio.Lock()
+            current = None
+            async def switch(request):
+                nonlocal current
+                body = await request.json()
+                async with lock:
+                    if (body['scope'] != scope or body['user'] != args.switch_user
+                            or body['digest'] != args.agents_sha256 or not await proof()
+                            or time.monotonic() >= deadline):
+                        raise web.HTTPForbidden()
+                    op = body['op']
+                    ticket = str(UUID(body['ticket']))
+                    backup = path.parent / ('.clipspan-' + ticket + '.bak')
+                    if op in ('restore', 'apply', 'verify') and read(backup) != body['before']:
+                        raise web.HTTPConflict()
+                    if op == 'reserve' and current is None and read(path) == body['before']:
+                        create(backup, body['before'])
+                        current = (ticket, body['next'], 'pending')
+                    elif op == 'apply' and current == (ticket, body['next'], 'pending'):
+                        replace(body['before'], body['next'])
+                        current = (ticket, body['next'], 'applied')
+                    elif op == 'restore' and current and current[:2] == (ticket, body['next']):
+                        if read(path) == body['next']:
+                            replace(body['next'], body['before'])
+                        if read(path) != read(backup):
+                            raise web.HTTPConflict()
+                        current = None
+                    elif op == 'verify' and current and current[:2] == (ticket, body['next']):
+                        if read(path) not in (body['before'], body['next']):
+                            raise web.HTTPConflict()
+                    elif op != 'inspect':
+                        raise web.HTTPConflict()
+                    return web.json_response(dict(lease=lease, soul=read(path),
+                        proof=hmac.new(key.encode(), body['nonce'].encode(), hashlib.sha256).hexdigest()))
+            app.router.add_post('/switch', switch)
         app.router.add_post('/check', check)
         runner = web.AppRunner(app, access_log=None)
         with SessionDB() as db:
@@ -99,4 +177,6 @@ if __name__ == '__main__':
         parser.add_argument(field)
     parser.add_argument('--approve', action='store_true', required=True,
                         help='Autorizar a sessão vazia e temporária no perfil atual')
+    parser.add_argument('--switch-user')
+    parser.add_argument('--agents-sha256')
     asyncio.run(serve(parser.parse_args()))

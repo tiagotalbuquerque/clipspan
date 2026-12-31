@@ -17,6 +17,7 @@ await build({
   outfile: 'dist/ui/index.js',
 })
 await copyFile('src/manifest.js', 'dist/manifest.js')
+await copyFile('src/operator.js', 'dist/ui/operator.js')
 await build({
   entryPoints: ['src/connect.js'],
   platform: 'node',

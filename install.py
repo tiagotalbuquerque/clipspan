@@ -28,7 +28,7 @@ def install(archive):
             names.add(path)
         meta = json.load(tar.extractfile('package/package.json'))
         version = meta['version']
-        if (meta['name'] != 'paperclip-plugin-clipspan' or not re.fullmatch(r'\d+\.\d+\.\d+', version)
+        if (meta['name'] != 'paperclip-plugin-clipspan' or not re.fullmatch(r'\d+\.\d+\.\d+(?:-rc\.\d+)?', version)
                 or not all(Path('package', f) in names for f in (
                     'dist/worker.js', 'dist/manifest.js', 'dist/ui/index.js', 'dist/connect.js', 'companion/pair.py'))):
             raise SystemExit('Pacote incompatível. Confira a versão do Clipspan.')

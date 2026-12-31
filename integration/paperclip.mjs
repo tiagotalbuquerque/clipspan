@@ -7,13 +7,25 @@ import { randomBytes } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 const migration = process.argv.includes('--migration')
-const authenticated = migration || process.argv.includes('--local-group')
+const standard = process.argv.includes('--standard')
+const authenticated = migration || standard || process.argv.includes('--local-group')
 
 if (!process.argv.includes('--child')) {
   const dir = await mkdtemp(resolve('.qa-local/z'))
   try {
-    for (const f of ['dist', 'companion', 'package.json'])
-      await cp(f, join(dir, f), { recursive: true })
+    if (standard) {
+      assert(!migration && !process.argv.includes('--local-group'))
+      const { execFileSync } = await import('node:child_process')
+      execFileSync('tar', [
+        '-xzf',
+        resolve('.qa-local/standard.tgz'),
+        '-C',
+        dir,
+        '--strip-components=1',
+      ])
+    } else
+      for (const f of ['dist', 'companion', 'package.json'])
+        await cp(f, join(dir, f), { recursive: true })
     if (migration) await (await import('./migration.mjs')).buildLab(dir)
     const p = spawn(process.execPath, [process.argv[1], '--child', ...process.argv.slice(2)], {
       stdio: 'inherit',
@@ -21,6 +33,7 @@ if (!process.argv.includes('--child')) {
         HOME: dir,
         TMPDIR: dir,
         PAPERCLIP_HOME: join(dir, '.paperclip'),
+        PLAYWRIGHT_BROWSERS_PATH: join(process.env.HOME, '.cache/ms-playwright'),
         HOST: '127.0.0.1',
         PORT: '43179',
         PATH: process.env.PATH,
@@ -57,8 +70,10 @@ if (!process.argv.includes('--child')) {
   let lab
   try {
     const base = `http://127.0.0.1:${app.listenPort}/api/`
-    if (authenticated) lab = await (await import('./migration.mjs')).startLab(app, dir, base)
+    if (standard) lab = await (await import('./standard.mjs')).browserSession(app, base)
+    else if (authenticated) lab = await (await import('./migration.mjs')).startLab(app, dir, base)
     async function api(path, body, method = body ? 'POST' : 'GET') {
+      if (standard) return lab.api(path, body, method)
       const r = await fetch(base + path, {
         signal: AbortSignal.timeout(80000),
         method,
@@ -133,7 +148,7 @@ if (!process.argv.includes('--child')) {
     const { id: isolated } = await api('companies', { name: 'Studio Test' })
     if (authenticated) {
       assert.equal((await api('cli-auth/me')).isInstanceAdmin, true)
-      const visible = (await api('companies?scope=accessible')).map(c => c.id)
+      const visible = (await api('companies?scope=accessible')).map((c) => c.id)
       assert.ok(visible.includes(companyId) && visible.includes(isolated))
       console.log('PASS authenticated administrator sees both fixtures')
     }
@@ -189,8 +204,9 @@ if (!process.argv.includes('--child')) {
     let agent = await api(`companies/${companyId}/agents`, {
       name: 'Demo',
       role: 'ceo',
-      adapterType: migration ? 'process' : 'hermes_gateway',
-      adapterConfig: migration ? { command: '/usr/bin/true' } : { apiBaseUrl: gateway, apiKey },
+      adapterType: migration || standard ? 'process' : 'hermes_gateway',
+      adapterConfig:
+        migration || standard ? { command: '/usr/bin/true' } : { apiBaseUrl: gateway, apiKey },
     })
     for (let i = 0; i < 12 && agent.status === 'paused'; i++) {
       await wait(1000)
@@ -210,7 +226,7 @@ if (!process.argv.includes('--child')) {
     console.log(
       'PASS scoped secret resolved by Paperclip and accepted by disposable Hermes dashboard',
     )
-    if (process.argv.includes('--local-group')) {
+    if (process.argv.includes('--local-group') || standard) {
       // Reset only the disposable fixture before testing the alternate transport.
       await save({ enabled: false, authorizedGroups: ['Design'] })
       await launch(join(dir, 'dist/connect.js'), companyId, 'Design', '--approve')
@@ -233,9 +249,26 @@ if (!process.argv.includes('--child')) {
       agent.id,
       cfg.baseUrl,
       gateway,
+      ...(standard ? ['--switch-user', lab.user, '--agents-sha256', lab.digest] : []),
       '--approve',
     )
-    if (migration) {
+    if (standard) {
+      await lab.run({
+        api,
+        action,
+        companyId,
+        agent,
+        gateway,
+        apiKey,
+        cfg,
+        profile,
+        config,
+        isolated,
+        id,
+        save,
+        dir,
+      })
+    } else if (migration) {
       await lab.run({ api, action, companyId, agent, gateway, apiKey, cfg, profile, config })
     } else {
       assert.equal((await action('setup-status')).leadership, true)
@@ -250,7 +283,9 @@ if (!process.argv.includes('--child')) {
       assert.match(plan.approval, /^[a-f0-9]{64}$/)
       const approved = { ...cfg, linkApproval: plan.approval }
       const active = {
-        ...approved, enabled: true, dryRun: false,
+        ...approved,
+        enabled: true,
+        dryRun: false,
         companies: [{ companyId, tenant: 'Design', mode: 'observe' }],
       }
       const jobs = `plugins/${id}/jobs`
@@ -259,7 +294,7 @@ if (!process.argv.includes('--child')) {
         const { runId } = await api(`${jobs}/${job.id}/trigger`, {})
         for (let i = 0; i < 100; i++) {
           await wait(400)
-          const run = (await api(`${jobs}/${job.id}/runs`)).find(r => r.id === runId)
+          const run = (await api(`${jobs}/${job.id}/runs`)).find((r) => r.id === runId)
           if (run && !['pending', 'queued', 'running'].includes(run.status)) {
             assert.equal(run.status, 'succeeded')
             return
@@ -267,17 +302,27 @@ if (!process.argv.includes('--child')) {
         }
         throw Error('Job completion not observed')
       }
-      const other = async () => (await api(`plugins/${id}/bridge/action`, {
-        key: 'leadership', companyId: isolated,
-        params: { op: 'confirm', profile: 'demo', ticket: plan.ticket, confirm: true },
-      })).data
+      const other = async () =>
+        (
+          await api(`plugins/${id}/bridge/action`, {
+            key: 'leadership',
+            companyId: isolated,
+            params: { op: 'confirm', profile: 'demo', ticket: plan.ticket, confirm: true },
+          })
+        ).data
       const panelClient = (await import('../src/hermes.js')).hermes({
-        baseUrl: `http://127.0.0.1:${panel}`, tenant: 'Design', board: 'paperclip', token: dashboard,
+        baseUrl: `http://127.0.0.1:${panel}`,
+        tenant: 'Design',
+        board: 'paperclip',
+        token: dashboard,
       })
       const board = cfg.localGrant
         ? (await import('../src/group.js')).groupClient(dir, companyId, cfg, 'Design')
         : panelClient
-      const issue = await api(`companies/${companyId}/issues`, { title: 'Teste Alfa', status: 'backlog' })
+      const issue = await api(`companies/${companyId}/issues`, {
+        title: 'Teste Alfa',
+        status: 'backlog',
+      })
       await api(`companies/${isolated}/issues`, { title: 'Somente Beta', status: 'backlog' })
       await save(active)
       await trigger()
@@ -291,12 +336,17 @@ if (!process.argv.includes('--child')) {
       await save(active)
       await trigger()
       const cards = await board.list()
-      assert.deepEqual(cards.map(c => c.title), ['Teste Alfa'])
+      assert.deepEqual(
+        cards.map((c) => c.title),
+        ['Teste Alfa'],
+      )
       assert.equal(cards[0].assignee, null)
       await trigger()
       assert.deepEqual(await board.list(), cards)
       if (cfg.localGrant) assert.equal(await panelClient.exists(), false)
-      console.log('PASS blocked before confirmation, cross-company refusal, preview, one unassigned card, repeat')
+      console.log(
+        'PASS blocked before confirmation, cross-company refusal, preview, one unassigned card, repeat',
+      )
       await save(cfg)
       await api(`issues/${issue.id}`, { title: 'Pausada' }, 'PATCH')
       await save({ ...active, linkApproval: undefined })
@@ -316,13 +366,20 @@ if (!process.argv.includes('--child')) {
         await assert.rejects(board.list())
         const fresh = { ...cfg, localGrant: renewed.grant, baseUrl: renewed.origin }
         await save(fresh)
-        const reopened = (await import('../src/group.js')).groupClient(dir, companyId, fresh, 'Design')
+        const reopened = (await import('../src/group.js')).groupClient(
+          dir,
+          companyId,
+          fresh,
+          'Design',
+        )
         assert.deepEqual(await reopened.list(), cards)
         await save({ ...active, localGrant: renewed.grant, baseUrl: renewed.origin })
         await trigger()
         assert.deepEqual(await reopened.list(), cards)
         await save(fresh)
-        console.log('PASS separate panel, restart preserves card, old grant and previous approval unusable')
+        console.log(
+          'PASS separate panel, restart preserves card, old grant and previous approval unusable',
+        )
       }
     }
     code = 0
