@@ -1,0 +1,24 @@
+name: Verify plugin
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - run: node --check dist/worker.js && node --check dist/ui/index.js
+      - run: npm pack --ignore-scripts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipspan
+          path: '*.tgz'

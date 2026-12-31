@@ -1,0 +1,92 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { hermes } from '../src/hermes.js'
+
+test('native authenticated disposable Hermes dashboard', { timeout: 90000 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'clipspan-'))
+  const token = randomBytes(32).toString('hex')
+  const server = spawn(
+    process.env.HERMES_PYTHON || 'python',
+    [
+      '-m',
+      'hermes_cli.main',
+      'dashboard',
+      '--isolated',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '0',
+      '--skip-build',
+      '--no-open',
+    ],
+    {
+      cwd: home,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: home,
+        HERMES_HOME: join(home, '.hermes'),
+        HERMES_DASHBOARD_SESSION_TOKEN: token,
+        HERMES_KANBAN_DISPATCH_IN_GATEWAY: '0',
+        PYTHONDONTWRITEBYTECODE: '1',
+        PYTHONUNBUFFERED: '1',
+      },
+    },
+  )
+  const closed = once(server, 'close').catch(() => {})
+  t.after(async () => {
+    server.kill()
+    const timer = setTimeout(() => server.kill('SIGKILL'), 5000)
+    await closed
+    clearTimeout(timer)
+    await rm(home, { recursive: true, force: true })
+  })
+  const port = await new Promise((resolve, reject) => {
+    let output = ''
+    const timer = setTimeout(() => reject(new Error('Dashboard startup timeout')), 45000)
+    server.once('close', () => {
+      clearTimeout(timer)
+      reject(new Error('Dashboard exited before startup'))
+    })
+    server.once('error', reject)
+    for (const stream of [server.stdout, server.stderr])
+      stream.on('data', (chunk) => {
+        output = (output + chunk).slice(-4096)
+        const match = /HERMES_DASHBOARD_READY port=(\d+)\s/.exec(output)
+        if (match) {
+          clearTimeout(timer)
+          resolve(match[1])
+        }
+      })
+  })
+  const config = { baseUrl: `http://127.0.0.1:${port}`, token, board: 'paperclip', tenant: 'org-one' }
+  const a = hermes(config),
+    b = hermes({ ...config, tenant: 'org-two' })
+  await assert.rejects(hermes({ ...config, token: 'wrong' }).ensureBoard(), /401|403/)
+  await assert.rejects(a.list(), /404/)
+  await a.ensureBoard()
+  await b.ensureBoard()
+  assert.deepEqual(await a.list(), [])
+  const fields = { title: 'Native integration', body: 'full body', priority: 2, status: 'todo' }
+  const first = await a.create(fields, 'org-one:1')
+  assert.deepEqual(first, { ...fields, id: first.id, assignee: null, tenant: config.tenant })
+  assert.equal((await a.create(fields, 'org-one:1')).id, first.id)
+  assert.deepEqual(await b.list(), [])
+  await assert.rejects(b.update(first.id, { title: 'foreign' }), /scope/)
+  const edited = await a.update(first.id, {
+    title: 'edited',
+    body: 'changed',
+    priority: 3,
+    status: 'done',
+  })
+  assert.deepEqual(edited, { ...first, title: 'edited', body: 'changed', priority: 3, status: 'done' })
+  assert.deepEqual(await a.list(), [edited])
+  await a.update(first.id, { status: 'archived' })
+  assert.equal((await a.list())[0].status, 'archived')
+})

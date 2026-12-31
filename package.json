@@ -1,0 +1,37 @@
+{
+  "name": "paperclip-plugin-clipspan",
+  "version": "0.1.0",
+  "description": "Bidirectional task sync between Paperclip and a dedicated Hermes Kanban board",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:tiagotalbuquerque/clipspan",
+  "keywords": [
+    "paperclip-plugin",
+    "hermes-agent",
+    "kanban"
+  ],
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js",
+    "ui": "./dist/ui"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "build": "node build.js",
+    "test": "node --test test/*.test.js",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@paperclipai/plugin-sdk": "2026.1221.0",
+    "esbuild": "0.28.2"
+  }
+}
