@@ -17,6 +17,14 @@ await build({
   outfile: 'dist/ui/index.js',
 })
 await copyFile('src/manifest.js', 'dist/manifest.js')
+await build({
+  entryPoints: ['src/connect.js'],
+  platform: 'node',
+  target: 'node24',
+  bundle: true,
+  format: 'esm',
+  outfile: 'dist/connect.js',
+})
 const result = await build({
   entryPoints: ['src/worker.js'],
   platform: 'node',
@@ -45,7 +53,9 @@ for (const name of modules) {
   const meta = JSON.parse(await readFile(`${root}/package.json`, 'utf8'))
   // The shared tarball omits its MIT file; the SDK includes the identical monorepo license.
   const license = await readFile(
-    name === '@paperclipai/shared' ? 'node_modules/@paperclipai/plugin-sdk/LICENSE' : `${root}/LICENSE`,
+    name === '@paperclipai/shared'
+      ? 'node_modules/@paperclipai/plugin-sdk/LICENSE'
+      : `${root}/LICENSE`,
     'utf8',
   )
   notices += `${name} ${meta.version}\n${license}\n\n`

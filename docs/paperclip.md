@@ -2,11 +2,11 @@
 
 Install the built plugin as a trusted system plugin. The native scheduler runs every five minutes. Administrators can also trigger the scheduled job manually for all selected companies; automatic retries are ignored. There are no plugin HTTP routes, tools, event handlers, comments or wakeups.
 
-Set company-scoped plugin config in **each participating company**. Example (replace UUIDs and endpoint):
+Use the [guided setup](pt-BR.md) in **each participating company**. The legacy advanced connection fragment below is explanatory only. Do not paste it over saved settings: it lacks group consent and leadership verification. The isolated connection does not require a saved secret.
 
 ```json
 {
-  "enabled": true,
+  "enabled": false,
   "dryRun": true,
   "baseUrl": "https://kanban.example.org",
   "token": { "type": "secret_ref", "secretId": "10000000-0000-4000-8000-000000000099", "version": "latest" },

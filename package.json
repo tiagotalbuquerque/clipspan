@@ -1,6 +1,6 @@
 {
   "name": "paperclip-plugin-clipspan",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "Bidirectional task sync between Paperclip and a dedicated Hermes Kanban board",
   "type": "module",
   "license": "MIT",
@@ -20,6 +20,7 @@
   },
   "files": [
     "dist",
+    "companion/pair.py",
     "docs",
     "LICENSE",
     "README.md",
@@ -27,6 +28,7 @@
   ],
   "scripts": {
     "build": "node build.js",
+    "install:local": "npm run build && paperclipai plugin install \"$PWD\" --local",
     "test": "node --test test/*.test.js",
     "prepack": "npm run build"
   },

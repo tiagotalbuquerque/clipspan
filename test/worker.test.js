@@ -23,15 +23,30 @@ test('valid native manifest', () => {
   pluginManifestV1Schema.parse(manifest)
 })
 
-async function setup(settings, sync) {
+async function setup(settings, sync, verify = true, authorizedGroups) {
   const h = createTestHarness({ manifest, config: settings })
-  h.seed({ companies: [{ id: a }, { id: b }] })
+  const agents = [a, b].map((companyId, i) => ({
+    companyId,
+    id: crypto.randomUUID(),
+    role: 'ceo',
+    status: 'idle',
+    adapterType: 'hermes_gateway',
+    adapterConfig: { apiBaseUrl: `https://example.org/p/director-${i}` },
+  }))
+  h.seed({ companies: [{ id: a }, { id: b }], agents })
   const calls = []
   h.ctx.secrets.resolve = async (ref, scope) => {
     calls.push(scope)
     return 'sensitive'
   }
   await makePlugin({
+    authorizedGroups,
+    leadership: {
+      open: async () => ({
+        authorize: async () => true,
+        probe: async (s) => ({ ...s, agentId: s.target, ready: true, assignable: true }),
+      }),
+    },
     sync,
     hermes: (opts) => ({
       opts,
@@ -40,8 +55,37 @@ async function setup(settings, sync) {
       },
     }),
   }).definition.setup(h.ctx)
+  if (verify && settings === config) {
+    for (const [i, { companyId }] of agents.entries()) {
+      const act = (op, args = {}) =>
+        h.performAction(
+          'leadership',
+          { companyId, op, profile: `director-${i}`, ...args },
+          { companyId, actor: { type: 'user', userId: 'operator', companyId } },
+        )
+      await act('existing')
+      const preview = await act('preview')
+      assert.ok(preview.ticket, preview.error)
+      assert.equal((await act('confirm', { ticket: preview.ticket, confirm: true })).verified, true)
+    }
+  }
   return { ...h, calls, tick: () => h.runJob('sync', { trigger: 'schedule' }) }
 }
+
+test('no sync before leadership verification, including manual and dry run', async () => {
+  const h = await setup(config, async () => stats, false)
+  await h.tick()
+  h.setConfig({ ...config, dryRun: false })
+  await h.runJob('sync', { trigger: 'manual' })
+  assert.deepEqual(h.calls, [])
+})
+
+test('a conflicting paused route blocks the verified company before any data access', async () => {
+  const h = await setup(config, async () => stats)
+  h.ctx.config.get = async id => id === a ? config : {enabled:false, companies:[{companyId:b,tenant:'one',mode:'off'}]}
+  await h.tick()
+  assert.deepEqual(h.calls, [])
+})
 
 test('only scheduled or administrator triggers and explicit unique routes', async () => {
   for (const settings of [
@@ -92,6 +136,16 @@ test('preview, scoped secrets, single flight and isolated state', async () => {
   )
 })
 
+test('service must recheck the group policy before reading cards', async () => {
+  let allowed = true
+  const h = await setup(config, async () => stats, true, async ({actor,readOnly}) =>
+    actor || (allowed && readOnly) ? ['one','two'] : [])
+  await h.tick()
+  assert.equal(h.calls.length,2)
+  allowed=false
+  await h.tick()
+  assert.equal(h.calls.length,2)
+})
 test('sanitizes failures and continues', async () => {
   const h = await setup(config, async () => {
     throw new Error('sensitive')

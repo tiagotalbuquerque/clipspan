@@ -1,80 +1,133 @@
 import React from 'react'
+import { dashboardAddress } from './dashboard.js'
+import { LeadershipStep } from './leadership-step.jsx'
 
 async function api(path, body) {
   const res = await fetch('/api/' + path, {
     credentials: 'same-origin',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(45000),
     redirect: 'error',
     method: body ? 'POST' : 'GET',
-    headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: {
+      Accept: 'application/json',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   })
   if (!res.ok) throw Error(String(res.status))
   return res.json()
 }
-const modes = [
-  ['off', 'Desligada', 'Nenhuma sincronização. Os cartões anteriores ficam no Hermes.'],
-  ['observe', 'Acompanhar', 'Paperclip → Hermes. Edições locais não voltam e podem ser substituídas.'],
-  [
-    'bidirectional',
-    'Bidirecional',
-    'Paperclip ↔ Hermes. Novas tarefas e edições compatíveis podem alterar esta organização.',
-  ],
-]
 const field = {
   display: 'block',
   marginTop: 6,
-  padding: 9,
+  padding: 10,
   borderRadius: 6,
   border: '1px solid #8888',
   width: '100%',
   background: 'var(--background, Canvas)',
   color: 'inherit',
 }
-const block = { padding: '18px 0', borderTop: '1px solid #8885' }
-const validEndpoint = (value) => {
-  try {
-    const u = new URL(value)
-    return (
-      !u.search &&
-      !u.hash &&
-      !u.username &&
-      !u.password &&
-      (u.protocol === 'https:' ||
-        (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)))
-    )
-  } catch {
-    return false
-  }
+const section = { display: 'grid', gap: 12, padding: '18px 0', borderTop: '1px solid #8885' }
+const modes = [
+  ['off', 'Desligada', 'Mantém os cartões anteriores, sem novas alterações.'],
+  [
+    'observe',
+    'Só acompanhar no Hermes',
+    'O Paperclip envia cartões ao Hermes. Alterações locais podem ser substituídas.',
+  ],
+  [
+    'bidirectional',
+    'Atualizar nos dois sentidos',
+    'Cartões novos e edições no Hermes também podem alterar esta organização.',
+  ],
+]
+function DashboardLogin({ address }) {
+  const { href, error, origin, local } = dashboardAddress(address)
+  if (!href) return error ? <small role="alert">{error}</small> : null
+  return (
+    <div>
+      <p>
+        Confira o destino: <strong>{origin}</strong>. Informe a senha somente no próprio Hermes.
+      </p>
+      {local && (
+        <p>
+          Este endereço abre o computador do navegador. Em um contêiner, ele aponta para outro
+          ambiente.
+        </p>
+      )}
+      <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+        Entrar no Hermes ↗
+      </a>
+      <p>
+        Entrar no painel não autoriza o servidor. Não copie senhas ou códigos. O administrador
+        precisa preparar a conexão separadamente.
+      </p>
+    </div>
+  )
 }
 
 function Organization({ org, plugin }) {
-  const [data, set] = React.useState(null),
+  const id = org.id,
+    endpoint = `plugins/${encodeURIComponent(plugin)}`
+  const config = () =>
+    api(`${endpoint}/config?companyId=${encodeURIComponent(id)}`).then((x) => x?.configJson ?? {})
+  const [form, set] = React.useState(null),
     [message, notify] = React.useState('Carregando…'),
     [busy, lock] = React.useState(false)
-  const path = `plugins/${encodeURIComponent(plugin)}/config`,
-    id = org.id
-  const config = () =>
-    api(`${path}?companyId=${encodeURIComponent(id)}`).then((x) => x?.configJson ?? {})
+  const [advanced, showAdvanced] = React.useState(false),
+    [secrets, list] = React.useState([]),
+    [secretNote, explain] = React.useState('')
+  const [lookup, report] = React.useState({ names: [], state: 'idle' }),
+    [refresh, bump] = React.useReducer((n) => n + 1, 0)
+  const [verified, verify] = React.useState(null)
+  const [services, check] = React.useState(null)
   React.useEffect(() => {
     let active = true
-    Promise.all([
-      config(),
-      api(`companies/${id}/secrets`),
-      api(`companies/${id}/agents`).catch(() => []),
-    ])
-      .then(([saved, secrets, agents]) => {
+    api(`${endpoint}/bridge/action`, { key: 'setup-status', companyId: id, params: {} })
+      .then(({ data }) => {
+        if (active) check(data ?? {})
+      })
+      .catch(() => {
+        if (active) check({ failed: true })
+      })
+    return () => {
+      active = false
+    }
+  }, [endpoint, id])
+  const available = services?.groups === true
+  const discover = () =>
+    api(`${endpoint}/bridge/action`, { key: 'discover-tenants', companyId: id, params: {} })
+  React.useEffect(() => {
+    if (!advanced) return
+    let active = true
+    explain('Carregando nomes das chaves…')
+    api(`companies/${id}/secrets`)
+      .then((rows) => {
+        if (active) {
+          list(rows.map(({ id, name }) => ({ id, name })))
+          explain('')
+        }
+      })
+      .catch(() => {
+        if (active) explain('Confira as permissões para acessar os segredos desta empresa.')
+      })
+    return () => {
+      active = false
+    }
+  }, [advanced, id])
+  React.useEffect(() => {
+    let active = true
+    config()
+      .then((saved) => {
         if (!active) return
-        const route = saved.companies?.find((x) => x.companyId === id)
+        const route = saved.companies?.find((c) => c.companyId === id)
         set({
           saved,
-          secrets,
-          agents: agents.filter(
-            (x) => x.adapterType === 'hermes_gateway' && !['terminated', 'rejected'].includes(x.status),
-          ),
-          mode: saved.enabled && route ? (route.mode ?? 'observe') : 'off',
-          tenant: route?.tenant ?? org.issuePrefix?.toLowerCase() ?? '',
           baseUrl: saved.baseUrl ?? '',
           secret: saved.token?.secretId ?? '',
+          tenant: route?.tenant ?? '',
+          mode: saved.enabled && route ? (route.mode ?? 'observe') : 'off',
           preview: saved.dryRun !== false,
           ack: false,
         })
@@ -82,210 +135,519 @@ function Organization({ org, plugin }) {
       })
       .catch(() => {
         if (active)
-          notify(
-            'Não foi possível ler a configuração. Verifique o acesso administrativo e os segredos da organização.',
-          )
+          notify('Não foi possível abrir a configuração. Confira seu acesso de administrador.')
       })
     return () => {
       active = false
     }
   }, [id, plugin])
-  if (!data) return <p role="status">{message}</p>
-  const { saved, secrets, agents, mode, tenant, baseUrl, secret, preview, ack } = data
-  const edit = (patch) => {
-    set({ ...data, ...patch })
+  const connected =
+    (!!form?.secret || !!form?.saved.localGrant) &&
+    !!form.baseUrl &&
+    form.secret === (form.saved.token?.secretId ?? '') &&
+    form.baseUrl === form.saved.baseUrl
+  React.useEffect(() => {
+    if (!connected || services?.groups !== true) {
+      report({ names: [], state: 'idle' })
+      return
+    }
+    let active = true
+    report({ names: [], state: 'loading' })
+    discover()
+      .then(({ data }) => {
+        if (!Array.isArray(data?.tenants)) throw Error('missing')
+        if (active) {
+          report({ names: data.tenants, state: 'ok' })
+          set((current) =>
+            !current.saved.companies?.some((c) => c.companyId === id) && data.tenants.length === 1
+              ? { ...current, tenant: data.tenants[0] }
+              : current,
+          )
+        }
+      })
+      .catch(() => {
+        if (active) report({ names: [], state: 'failed' })
+      })
+    return () => {
+      active = false
+    }
+  }, [connected, id, plugin, refresh, services])
+  if (!form) return <p role="status">{message}</p>
+  const { saved, baseUrl, secret, tenant, mode, ack, preview } = form
+  const route = saved.companies?.find((c) => c.companyId === id)
+  const offer = services?.offer
+  const canPair =
+    offer &&
+    !saved.enabled &&
+    !saved.token &&
+    (!route || route.tenant === offer.tenant) &&
+    (!saved.baseUrl || saved.localGrant) &&
+    offer.grant !== saved.localGrant
+  const address = dashboardAddress(baseUrl)
+  const valid =
+    !!address.href && address.href === address.origin + '/' && !!(secret || saved.localGrant)
+  const linked = connected && valid && lookup.state === 'ok'
+  const chosen = !!tenant && lookup.names.includes(tenant)
+  const prepared = available && linked && chosen && route?.tenant === tenant
+  const ready = prepared && services?.leadership === true
+  const key = JSON.stringify([id, baseUrl, secret, saved.localGrant, tenant, refresh])
+  const enabled = mode !== 'off',
+    canActivate = ready && verified === key
+  const canSave = enabled ? canActivate && (preview || ack) : saved.enabled === true
+  const requestText = `Prepare a conexão do Clipspan para ${org.name} e habilite apenas os grupos autorizados. Para um painel novo e isolado, use o complemento local com a organização ${id} e um grupo aprovado.`
+  function edit(patch) {
+    if ('tenant' in patch || 'secret' in patch || 'baseUrl' in patch) verify(null)
+    set({ ...form, ...patch, ack: false })
     notify('')
   }
-  const on = mode !== 'off',
-    route = saved.companies?.find((x) => x.companyId === id)
-  async function submit(e) {
-    e.preventDefault()
+  async function save(step) {
+    if (busy) return
+    const pairing = step === 'pair'
+    if (pairing ? !canPair : !available && (step !== 'cards' || enabled)) return
+    const connection = step === 'connection',
+      group = step === 'group',
+      activation = step === 'cards' && enabled
+    if (connection && (!valid || saved.enabled || saved.localGrant)) return
+    if (
+      group &&
+      (!linked ||
+        !chosen ||
+        route ||
+        saved.enabled ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(tenant))
+    )
+      return
+    if (activation && !canSave) return
     lock(true)
     notify('Salvando…')
     try {
-      if (JSON.stringify(await config()) !== JSON.stringify(saved)) {
-        notify('Outra pessoa alterou a configuração. Recarregue antes de salvar.')
+      if (pairing) {
+        const { data } = await api(`${endpoint}/bridge/action`, {
+          key: 'setup-status',
+          companyId: id,
+          params: {},
+        })
+        if (JSON.stringify(data.offer) !== JSON.stringify(offer)) throw Error('expired')
+      }
+      if ((group || activation) && !(await discover()).data.tenants.includes(tenant)) {
+        verify(null)
+        bump()
+        notify('Grupo não autorizado. Confira o acesso e escolha novamente.')
         return
       }
-      const next = on
-        ? {
-            enabled: true,
-            dryRun: preview,
-            baseUrl,
-            token:
-              secret === saved.token?.secretId
-                ? saved.token
-                : { type: 'secret_ref', secretId: secret, version: 'latest' },
-            companies: [{ companyId: id, tenant, mode }],
-          }
-        : { ...saved, enabled: false }
-      await api(path, { companyId: id, configJson: next })
-      const actual = await config()
+      if (JSON.stringify(await config()) !== JSON.stringify(saved)) {
+        verify(null)
+        notify('A configuração mudou. Recarregue antes de salvar.')
+        return
+      }
+      const next = { ...saved, enabled: activation }
+      if (connection || pairing || group) delete next.instructions
+      if (!activation) delete next.linkApproval
+      if (pairing) {
+        Object.assign(next, {
+          baseUrl: offer.origin,
+          localGrant: offer.grant,
+          authorizedGroups: [offer.tenant],
+          dryRun: true,
+          companies: [
+            ...(saved.companies ?? []).filter((c) => c.companyId !== id),
+            { companyId: id, tenant: offer.tenant, mode: 'off' },
+          ],
+        })
+      }
+      if (connection) {
+        next.baseUrl = baseUrl
+        next.token = { type: 'secret_ref', secretId: secret, version: 'latest' }
+      }
+      if (group || activation) {
+        next.dryRun = group || preview
+        next.companies = [
+          ...(saved.companies ?? []).filter((c) => c.companyId !== id),
+          { companyId: id, tenant, mode: group ? 'off' : mode },
+        ]
+      }
+      await api(`${endpoint}/config`, { companyId: id, configJson: next })
+      const actual = await config(),
+        actualRoute = actual.companies?.find((c) => c.companyId === id)
       if (
-        actual.enabled !== on ||
-        (on &&
-          (!actual.companies?.some(
-            (x) => x.companyId === id && x.mode === mode && x.tenant === tenant,
-          ) ||
-            actual.dryRun !== preview ||
-            actual.baseUrl !== baseUrl ||
-            actual.token?.secretId !== secret))
+        actual.enabled !== activation ||
+        actual.baseUrl !== next.baseUrl ||
+        actual.token?.secretId !== next.token?.secretId
       )
-        throw Error('readback')
-      set({ ...data, saved: actual, ack: false })
+        throw Error('config')
+      if (
+        (group || activation) &&
+        (actualRoute?.tenant !== tenant ||
+          actualRoute?.mode !== (group ? 'off' : mode) ||
+          actual.dryRun !== next.dryRun)
+      )
+        throw Error('route')
+      if (pairing) {
+        if (
+          actual.localGrant !== offer.grant ||
+          actualRoute?.tenant !== offer.tenant ||
+          actualRoute.mode !== 'off' ||
+          actual.dryRun !== true ||
+          actual.authorizedGroups?.[0] !== offer.tenant
+        )
+          throw Error()
+        verify(null)
+        check({ ...services, groups: true })
+        edit({
+          saved: actual,
+          baseUrl: actual.baseUrl,
+          secret: '',
+          tenant: offer.tenant,
+          preview: true,
+          mode: 'off',
+        })
+        notify('Grupo salvo. Verificando o acesso do servidor. Cartões desligados.')
+        return
+      }
+      edit({ saved: actual })
       notify(
-        !on
-          ? 'Sincronização desligada.'
-          : preview
-            ? 'Prévia salva. Confira os registros do próximo ciclo antes de ativar.'
-            : 'Configuração salva. Aguarde o próximo ciclo de sincronização.',
+        connection
+          ? 'Conexão salva. Confira a leitura dos grupos.'
+          : group
+            ? 'Grupo salvo. Os cartões continuam desligados.'
+            : !enabled
+              ? 'Sincronização desligada.'
+              : preview
+                ? 'Teste salvo. Confira os registros do próximo ciclo.'
+                : 'Sincronização salva. O servidor verificará a liderança antes de cada ciclo.',
       )
-    } catch {
-      notify('Não foi possível confirmar a gravação. Recarregue e confira as permissões e o segredo.')
+    } catch (error) {
+      verify(null)
+      notify(
+        error.message === '403'
+          ? 'Somente um administrador da instância pode salvar. Peça que abra o Clipspan nesta organização.'
+          : 'Não foi possível confirmar a gravação. Recarregue antes de tentar novamente e confira a sessão e as permissões.',
+      )
     } finally {
       lock(false)
     }
   }
   return (
-    <form onSubmit={submit}>
+    <form noValidate onSubmit={(e) => e.preventDefault()}>
       <fieldset disabled={busy} style={{ border: 0, padding: 0, minWidth: 0 }}>
-        <section style={block}>
-          <strong>Chief of Staff no Hermes</strong>
-          <p>
-            Para comandar a equipe por voz pelo Hermes, conecte o Chief desta organização como agente
-            externo via Hermes Gateway. O espelhamento de cartões funciona sem trocar o Chief. Este
-            plugin não altera agentes.
-          </p>
-          <p>
-            {agents.length
-              ? 'Agentes Hermes Gateway cadastrados: ' +
-                agents.map((x) => x.name).join(', ') +
-                '. Confira qual deles é o Chief.'
-              : 'Não foi possível confirmar um agente Hermes Gateway nesta organização.'}
-          </p>
+        <section style={section}>
+          <strong>2. Conectar o Hermes</strong>
+          {!services ? (
+            <p role="status">Verificando o que está disponível…</p>
+          ) : (
+            !canPair &&
+            !available && (
+              <aside role="alert">
+                <b>Configuração pausada · {org.name}</b>
+                {services.failed ? (
+                  <p>Confira sua sessão no Paperclip e recarregue a página.</p>
+                ) : (
+                  <>
+                    <p>Não procure chaves. Envie este pedido ao administrador:</p>
+                    <blockquote>{requestText}</blockquote>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(requestText)
+                          notify('Pedido copiado. Nada foi enviado.')
+                        } catch {
+                          notify('Selecione e copie o texto acima.')
+                        }
+                      }}
+                    >
+                      Copiar pedido
+                    </button>
+                    <p>
+                      O link de acesso administrativo do Paperclip não aprova a troca de liderança.
+                      Depois do ajuste, recarregue esta página.
+                    </p>
+                  </>
+                )}
+              </aside>
+            )
+          )}
+          {canPair && (
+            <aside>
+              <p>
+                O servidor oferece um painel Hermes isolado para <b>{org.name}</b>. Grupo
+                autorizado: <b>{offer.tenant}</b>.
+              </p>
+              <p>A autorização é temporária e não confirma a liderança.</p>
+              <button type="button" onClick={() => save('pair')}>
+                Conectar e salvar grupo sem ativar cartões
+              </button>
+            </aside>
+          )}
+          {connected && services?.groups && (
+            <div role="status">
+              {saved.localGrant && (
+                <p>
+                  Painel isolado do servidor: {address.origin}. Após uma hora ou interrupção,
+                  desligue os cartões, reinicie o complemento e recarregue para confirmar de novo.
+                </p>
+              )}
+              {lookup.state === 'ok'
+                ? lookup.names.length
+                  ? 'Acesso do servidor confirmado. Grupos disponíveis.'
+                  : 'Nenhum grupo autorizado encontrado. Peça ao administrador para conferir os grupos e atualize.'
+                : lookup.state === 'failed'
+                  ? 'Não consegui ler os grupos. Peça ao administrador para verificar a conexão e as permissões da organização.'
+                  : 'Buscando grupos no Hermes…'}
+            </div>
+          )}
+          {!saved.localGrant && !canPair && (
+            <details open={available && (!connected || lookup.state === 'failed')}>
+              <summary>
+                {connected ? 'Ver dados da conexão' : 'Configurar acesso ao painel'}
+              </summary>
+              <label>
+                Endereço do painel Hermes
+                <input
+                  type="url"
+                  placeholder="https://painel.suaempresa.com"
+                  autoComplete="off"
+                  style={field}
+                  value={baseUrl}
+                  readOnly={!!route || saved.enabled === true}
+                  onChange={(e) => edit({ baseUrl: e.target.value, secret: '', preview: true })}
+                />
+                <small>
+                  Use o endereço do painel acessível ao Paperclip, sem caminhos adicionais. Não use
+                  o endereço do agente.
+                </small>
+              </label>
+              <DashboardLogin address={baseUrl} />
+              {available && (
+                <details onToggle={(e) => showAdvanced(e.currentTarget.open)}>
+                  <summary>Avançado · conectar com chave salva</summary>
+                  <small role="status">{secretNote}</small>
+                  <label>
+                    Chave de acesso salva no Paperclip
+                    <select
+                      style={field}
+                      value={secret}
+                      disabled={saved.enabled === true}
+                      onChange={(e) => edit({ secret: e.target.value, preview: true })}
+                    >
+                      <option value="">Escolha a chave do painel</option>
+                      {secret && !secrets.some((s) => s.id === secret) && (
+                        <option value={secret}>Chave salva</option>
+                      )}
+                      {secrets.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <small>
+                    Escolha o segredo desta empresa com a chave do painel. Não use sua senha nem a
+                    chave do agente.
+                  </small>
+                </details>
+              )}
+            </details>
+          )}
+          {available && (advanced || secret || saved.localGrant) && !canPair && (
+            <button
+              type="button"
+              disabled={
+                !valid || lookup.state === 'loading' || (!connected && saved.enabled === true)
+              }
+              onClick={() => {
+                if (connected) {
+                  verify(null)
+                  bump()
+                } else save('connection')
+              }}
+            >
+              {connected ? 'Atualizar grupos' : 'Salvar conexão e buscar grupos'}
+            </button>
+          )}
         </section>
-        <section style={block}>
-          <strong>O que pode voltar para {org.name}?</strong>
-          {modes.map(([key, name, note]) => (
-            <label key={key} style={{ display: 'block', marginTop: 12, cursor: 'pointer' }}>
-              <input
-                type="radio"
-                name="direction"
-                checked={mode === key}
-                onChange={() => edit({ mode: key, preview: true, ack: false })}
-              />{' '}
-              <b>{name}</b>
-              <span style={{ display: 'block', marginLeft: 20, opacity: 0.8 }}>{note}</span>
-            </label>
-          ))}
-        </section>
-        {on && (
-          <section style={{ ...block, display: 'grid', gap: 14 }}>
+        {linked && (
+          <section style={section}>
+            <strong>3. Escolha o grupo de {org.name}</strong>
             <label>
-              Nome no filtro de tenant
-              <input
-                required
-                pattern="[a-z0-9][a-z0-9_\-]{0,62}"
-                style={field}
-                value={tenant}
-                readOnly={!!route}
-                onChange={(e) => edit({ tenant: e.target.value })}
-              />
-            </label>
-            <label>
-              Endereço do Hermes visto pelo servidor
-              <input
-                required
-                type="url"
-                placeholder="https://hermes.example.org"
-                style={field}
-                value={baseUrl}
-                readOnly={!!route}
-                onChange={(e) => edit({ baseUrl: e.target.value })}
-              />
-            </label>
-            <label>
-              Segredo da organização · token do painel Hermes
+              Grupo no Hermes
               <select
-                required
                 style={field}
-                value={secret}
-                onChange={(e) => edit({ secret: e.target.value, preview: true, ack: false })}
+                disabled={!!route || !available || !lookup.names.length}
+                value={chosen ? tenant : ''}
+                onChange={(e) => edit({ tenant: e.target.value })}
               >
-                <option value="">Escolha um segredo existente</option>
-                {secrets.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name}
+                <option value="">Escolha o grupo de {org.name}</option>
+                {lookup.names.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
                   </option>
                 ))}
               </select>
+              <small>
+                {route
+                  ? chosen
+                    ? 'Grupo já vinculado.'
+                    : 'O grupo salvo não está autorizado. Peça ao administrador para revisar o vínculo.'
+                  : !linked
+                    ? 'Conecte o Hermes para ver os grupos.'
+                    : 'Escolha um grupo exclusivo para esta empresa. O grupo filtra cartões, não restringe o acesso.'}
+              </small>
             </label>
-            <small>
-              Crie o segredo em Configurações → Segredos. Use somente um painel confiável. Quem acessa o
-              quadro Paperclip pode ver todos os tenants. O filtro não separa permissões.
-            </small>
-            <label>
-              <input
-                type="checkbox"
-                checked={preview}
-                onChange={(e) => edit({ preview: e.target.checked, ack: false })}
-              />{' '}
-              Simular sem gravar tarefas
-            </label>
-            {!preview && (
-              <label>
-                <input
-                  required
-                  type="checkbox"
-                  checked={ack}
-                  onChange={(e) => edit({ ack: e.target.checked })}
-                />{' '}
-                Confirmo o quadro exclusivo Paperclip, sem execução automática no Hermes
-                {mode === 'bidirectional' ? ' e autorizo gravações nesta organização' : ''}.
-              </label>
+            {!route && available && (
+              <button
+                type="button"
+                disabled={
+                  !linked ||
+                  !chosen ||
+                  saved.enabled ||
+                  !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(tenant)
+                }
+                onClick={() => save('group')}
+              >
+                Salvar grupo sem ativar cartões
+              </button>
+            )}
+            {prepared && !ready && (
+              <aside role="status">
+                <b>Aguardando verificação da liderança</b>
+                <p>
+                  O servidor confirmou o acesso ao grupo. Peça ao administrador para iniciar a
+                  verificação da liderança e recarregue. O login não concede essa autorização.
+                </p>
+                {!saved.enabled && <p>Os cartões continuam desligados.</p>}
+              </aside>
+            )}
+            {ready && (
+              <LeadershipStep
+                key={key}
+                companyId={id}
+                plugin={plugin}
+                api={api}
+                saveApproval={async (digest) => {
+                  if (
+                    !/^[a-f0-9]{64}$/.test(digest) ||
+                    saved.enabled ||
+                    JSON.stringify(await config()) !== JSON.stringify(saved)
+                  )
+                    throw Error()
+                  await api(`${endpoint}/config`, {
+                    companyId: id,
+                    configJson: { ...saved, linkApproval: digest },
+                  })
+                  const actual = await config()
+                  if (actual.linkApproval !== digest) throw Error()
+                  edit({ saved: actual })
+                }}
+                disabled={!ready || busy}
+                onVerified={(ok) => verify(ok ? key : null)}
+              />
             )}
           </section>
         )}
-        <button
-          type="submit"
-          disabled={
-            busy || (on && (!validEndpoint(baseUrl) || !secret || !tenant || (!preview && !ack)))
-          }
-          style={{
-            ...field,
-            width: 'auto',
-            background: 'var(--foreground,CanvasText)',
-            color: 'var(--background,Canvas)',
-            padding: '9px 18px',
-            cursor: 'pointer',
-            opacity: busy ? 0.5 : 1,
-          }}
-        >
-          Salvar · {org.name}
-        </button>
+        {(canActivate || saved.enabled) && (
+          <section style={section}>
+            <strong>5. Como acompanhar as tarefas?</strong>
+            {!canActivate && <p>Você pode desligar os cartões mesmo sem verificar a liderança.</p>}
+            {modes.map(([value, title, detail]) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="direction"
+                  disabled={value !== 'off' && !canActivate}
+                  checked={mode === value}
+                  onChange={() => edit({ mode: value, preview: true })}
+                />{' '}
+                <b>{title}</b>
+                <small style={{ display: 'block', marginLeft: 22 }}>{detail}</small>
+              </label>
+            ))}
+            {canActivate && enabled && (
+              <>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={preview}
+                    onChange={(e) => edit({ preview: e.target.checked })}
+                  />{' '}
+                  Testar sem gravar cartões
+                </label>
+                {!preview && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={ack}
+                      onChange={(e) => set({ ...form, ack: e.target.checked })}
+                    />{' '}
+                    Confirmo o uso de um quadro exclusivo, sem execução automática, e autorizo a
+                    gravação {mode === 'bidirectional' ? 'nos dois sistemas' : 'no Hermes'}.
+                  </label>
+                )}
+              </>
+            )}
+          </section>
+        )}
+        {(saved.enabled || (enabled && canActivate)) && (
+          <button
+            type="button"
+            onClick={() => {
+              if (canSave) save('cards')
+            }}
+            disabled={busy || !canSave}
+            style={{
+              ...field,
+              background: 'var(--foreground,CanvasText)',
+              color: 'var(--background,Canvas)',
+              opacity: canSave ? 1 : 0.5,
+            }}
+          >
+            {!enabled
+              ? 'Salvar com cartões desligados'
+              : preview
+                ? 'Salvar em modo de teste'
+                : 'Ativar sincronização'}{' '}
+            · {org.name}
+          </button>
+        )}
       </fieldset>
       <p role="status">{message}</p>
     </form>
   )
 }
+
 export function ClipspanPage({ context = {} }) {
-  const [list, set] = React.useState([]),
+  const [orgs, show] = React.useState([]),
     [id, choose] = React.useState(''),
     [plugin, bind] = React.useState(''),
     [note, say] = React.useState('Carregando organizações…')
   React.useEffect(() => {
     let active = true
+    bind('')
     Promise.all([api('companies?scope=accessible'), api('plugins/ui-contributions')])
-      .then(([orgs, plugins]) => {
+      .then(([companies, plugins]) => {
         if (!active) return
         const key = plugins.find((x) => x.pluginKey === 'clipspan')?.pluginId
-        if (!key || !orgs.length) throw Error('missing')
-        set(orgs)
-        choose(orgs.find((x) => x.id === context.companyId)?.id ?? orgs[0].id)
+        if (!key || !Array.isArray(companies)) throw Error('unavailable')
+        if (!companies.length) {
+          say('Nenhuma organização disponível. Peça acesso à sua organização no Paperclip.')
+          return
+        }
+        show(companies)
+        choose(
+          companies.find((c) => c.id === context.companyId)?.id ??
+            (companies.length === 1 ? companies[0].id : ''),
+        )
         bind(key)
       })
-      .catch(() => {
-        if (active) say('Não foi possível abrir o Clipspan. Verifique a sessão e o acesso ao plugin.')
+      .catch((error) => {
+        if (active)
+          say(
+            error.message === '401'
+              ? 'Entre novamente no Paperclip para consultar suas organizações.'
+              : error.message === '403'
+                ? 'Peça acesso ao plugin no Paperclip.'
+                : 'Não foi possível abrir o Clipspan. Confira a sessão e o acesso ao plugin.',
+          )
       })
     return () => {
       active = false
@@ -293,30 +655,44 @@ export function ClipspanPage({ context = {} }) {
   }, [context.companyId])
   return (
     <main
-      style={{ maxWidth: 720, margin: 'auto', padding: '24px 20px', lineHeight: 1.55, fontSize: 14 }}
+      style={{
+        maxWidth: 720,
+        margin: 'auto',
+        padding: '24px 20px',
+        lineHeight: 1.55,
+        fontSize: 14,
+      }}
     >
-      <h1 style={{ fontSize: 26, fontWeight: 650 }}>Clipspan</h1>
+      <h1>Clipspan</h1>
       <p>
-        Um quadro Paperclip no Hermes. Escolha e salve cada organização separadamente. As demais
-        continuam como estão.
+        Conecte uma empresa por vez. Antes de ativar os cartões, confirme qual perfil do Hermes
+        receberá as tarefas.
       </p>
       {plugin ? (
         <>
-          <label style={{ display: 'block', margin: '18px 0' }}>
-            Organização
+          <label>
+            <strong>1. Qual organização do Paperclip?</strong>
             <select value={id} style={field} onChange={(e) => choose(e.target.value)}>
-              {list.map((c) => (
-                <option value={c.id} key={c.id}>
-                  {c.name} · {c.issuePrefix}
+              {!id && <option value="">Escolha uma organização</option>}
+              {orgs.map((org) => (
+                <option key={org.id} value={org.id}>
+                  {org.name}
+                  {org.issuePrefix ? ` · ${org.issuePrefix}` : ''}
                 </option>
               ))}
             </select>
           </label>
-          <Organization key={id} org={list.find((c) => c.id === id)} plugin={plugin} />
+          <p>Para configurar outra empresa, salve as alterações e troque a seleção.</p>
+          {id && <Organization key={id} org={orgs.find((c) => c.id === id)} plugin={plugin} />}
         </>
       ) : (
-        note
+        <div role="status">
+          {note} {note !== 'Carregando organizações…' && <a href="/">Voltar ao Paperclip</a>}
+        </div>
       )}
+      <button type="button" onClick={() => window.location.reload()}>
+        Recarregar configuração
+      </button>
     </main>
   )
 }

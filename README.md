@@ -2,27 +2,26 @@
 
 A community-built **Paperclip system plugin** for Hermes Kanban. One dedicated **Paperclip** board, one filterable tenant per participating organization. No changes to your default board. No separate sync daemon or Hermes plugin. Clipville is optional.
 
-[Download the release](https://github.com/tiagotalbuquerque/clipspan/releases/latest) · [Português](docs/pt-BR.md) · [Hermes connection](docs/hermes.md) · [Configuration](docs/paperclip.md) · [Security](SECURITY.md)
+[Download v0.2.1 (prerelease)](https://github.com/tiagotalbuquerque/clipspan/releases/tag/v0.2.1) · [Roteiro de teste](docs/primeiros-passos.md) · [Português](docs/pt-BR.md) · [Hermes connection](docs/hermes.md) · [Configuration](docs/paperclip.md) · [Security](SECURITY.md)
 
 > **Preview release.** Not a first-party integration. Uses Paperclip's plugin SDK and the authenticated Hermes dashboard Kanban API, not the OpenAI-compatible endpoint. The latter does not supply these Kanban routes. Verify that the dashboard serves the same board as your Hermes client. The dashboard CLI is deprecated. Do not expose it publicly.
 
 ## Install the prebuilt package
 
-On the **Paperclip server**, download the `.tgz` and `SHA256SUMS` from the same GitHub release. Review the package and run in a fresh directory:
+**Linux sandbox only.** Test one-way monitoring with a company whose active leader already uses a dedicated non-default Hermes gateway profile. A server operator must start [the isolated group dashboard](docs/pt-BR.md#painel-novo-sem-copiar-chaves) and [profile verification](docs/leadership.md#pareamento-local-incluído-experimental-linux) under the trusted worker account. Renew manually within an hour. Browser sign-in does not authorize the worker. Profile creation and leadership transfer are unavailable. Docker, the user's Desktop, model execution and full two-way sync are not validated here. Do not upgrade a live installation.
+
+On the **test Paperclip server**, download the `.tgz`, `install.py` and `SHA256SUMS` from the same GitHub release. Review the installer and package, then run in a short, private, fresh directory with Python 3.12+:
 
 ```sh
-sha256sum -c SHA256SUMS
-mkdir clipspan-0.1.0
-tar -xzf paperclip-plugin-clipspan-0.1.0.tgz --strip-components=1 -C clipspan-0.1.0
-paperclipai plugin install "$PWD/clipspan-0.1.0" --local
+sha256sum -c SHA256SUMS && python3 install.py paperclip-plugin-clipspan-0.2.1.tgz
 ```
 
-Sign in with `paperclipai auth login --instance-admin` first if required. Use Node 24.11+ and Paperclip 2026.1221.0. No runtime npm install. Leave the extracted directory in place, readable and not writable by the worker. In Docker mount it read-only into the server and run the CLI with the path **inside** the container. Installing the repository URL or entering a GitHub URL in the npm field is not supported.
+Check that the CLI targets the disposable instance and authenticate as instance admin first. Use Node 24.11+ and Paperclip 2026.1221.0. No runtime npm install. Keep `clipspan-0.2.1/package` in place. Protect the code and allow private writes only to `.clipspan` inside it. Do not paste the GitHub URL into the npm field.
 
 ## Set up one company at a time
 
 1. Read the [trust boundary](SECURITY.md) and [Hermes requirements](docs/hermes.md). Reserve `paperclip` exclusively for this connector. Never attach an existing work board. People with board access can see every tenant.
-2. Store the Hermes dashboard credential in that company's Paperclip secrets. Open **Clipspan** in the sidebar, choose the organization, its stable tenant slug and direction. The page is in Portuguese. Only an instance admin can save. Repeat for each organization; unselected companies are not synced.
+2. Check [development prerequisites](docs/leadership.md#limite-da-plataforma) first. An instance admin must prepare the organization’s Hermes connection and group visibility. Open **Clipspan**, choose the organization, save the group with sync off and verify leadership before choosing direction. Only an instance admin can save. Repeat for each organization; unselected companies are not synced.
 3. Keep **Simular** checked first. Inspect the plugin worker logs on the host. The native job runs every five minutes; instance administrators can also trigger it manually for **all** configured companies. Preview never creates tasks. Turning off simulation requires confirmation; the first live cycle creates the board without switching your default and baselines existing Hermes cards rather than publishing them.
 4. Filter by **tenant** in Hermes. Leave the task unassigned. The workspace is `scratch`, not a shared directory. New tasks imported into Paperclip are also unassigned. Use Paperclip for assignment, execution and approvals.
 
@@ -32,7 +31,12 @@ Sign in with `paperclipai auth login --instance-admin` first if required. Use No
 | Acompanhar | Yes; local changes to mirrored fields are replaced | Never |
 | Bidirecional | Yes | New unassigned cards after baseline and compatible field edits |
 
-**Chief of Staff:** To command the same Chief by voice in Hermes, separately connect that Hermes agent in each participating company via Hermes Gateway and verify its profile, access and delegation. The page lists registered gateway agents, not proof of connectivity or role. Card sync alone requires no Chief replacement. Clipspan never imports chat history, configures agent credentials or promotes an agent.
+
+## Mandatory leadership verification
+
+Save the company mapping with card sync off. Identify the current leader by role, select the already linked profile, review the result and confirm. The worker checks the current company, profile and assignment readiness before each job, including previews. The browser alone cannot enable sync.
+
+The [local verifier](docs/leadership.md) requires a running pairing helper and approved group. Only the advanced connection needs a saved dashboard secret. Opening the page changes neither agents nor profiles.
 
 ## Scope and failure behavior
 

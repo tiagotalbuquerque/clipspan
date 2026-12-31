@@ -178,5 +178,23 @@ export function hermes({ baseUrl, board, token, tenant }) {
     )
     return status && task.status !== status ? update(task.id, { status }) : task
   }
-  return { ensureBoard, exists, list, create, update }
+  async function tenants() {
+    const { boards } = await request('/boards?include_archived=true')
+    if (!Array.isArray(boards)) throw Error('Invalid boards')
+    const names = new Set()
+    for (const slug of ['default', 'paperclip']) {
+      if (!boards.some((b) => b.slug === slug && !b.archived)) continue
+      // Hermes computes distinct tenant labels independently of the card filter.
+      const page = await request(
+        '/board?' +
+          new URLSearchParams({ board: slug, tenant: '__clipspan_names_only__', cards: 'compact' }),
+      )
+      if (!Array.isArray(page.tenants)) throw Error('Missing tenant labels')
+      for (const name of page.tenants)
+        if (typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(name))
+          names.add(name)
+    }
+    return [...names].sort((a, b) => a.localeCompare(b, 'pt-BR'))
+  }
+  return { ensureBoard, exists, list, create, update, tenants }
 }
