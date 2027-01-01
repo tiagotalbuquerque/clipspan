@@ -197,6 +197,13 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     assert.notEqual(live.configurationRevision,original.configurationRevision)
     assert.deepEqual(await identity(),initial)
     assert((await soul()).includes(content))
+    mark('stale tab revoke')
+    const operator = (await api('auth/get-session')).user.id
+    const denied = await page.request.post(`${board}/api/plugins/${key}/bridge/action`,{
+      headers:{Origin:board},data:{key:'hermes-signin',companyId:id,params:{companyId:id,operator,origin:board,op:'revoke'}}})
+    assert(!denied.ok() || !(await denied.json()).data?.revoked)
+    assert((await stat(socket)).isSocket())
+    console.log('PASS active CEO protected from stale tab revocation')
     mark('resume after migration')
     await restart()
     await mount()
@@ -242,5 +249,17 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     assert.equal(await readFile(peer+'/config.yaml','utf8'),'{}\n')
     assert.deepEqual(await settings(id),previous)
     console.log('PASS revocation, external agent and profile preserved')
+    const {DatabaseSync} = await import('node:sqlite')
+    const db = new DatabaseSync(process.env.HOME+'/host/.hermes/clipspan/organizations/'+id+'/.hermes/kanban/boards/org-'+id+'/kanban.db',{readOnly:true})
+    try { assert.equal(db.prepare('SELECT count(*) AS n FROM tasks').get().n,0) } finally { db.close() }
+    assert.equal((await api(`companies/${id}/issues`)).length,0)
+    console.log('PASS no board tasks or company issues')
+    mark('uninstall')
+    await api(`plugins/${key}`,undefined,'DELETE')
+    assert(!(await api('plugins')).some(item=>item.id===key && item.status==='ready'))
+    assert.deepEqual((await config(ceo)).adapterConfig,original.adapterConfig)
+    assert.deepEqual(await identity(),initial)
+    assert.equal(await instructions(),content)
+    console.log('PASS Paperclip uninstall without purge, CEO intact')
   } finally { await browser.close() }
 }

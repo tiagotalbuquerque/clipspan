@@ -25,7 +25,7 @@ def serve(directory):
     lock = os.open(directory / 'signin.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     origins = json.loads((root / 'origins.json').read_text())
-    db = Ledger(root / 'consent.db')
+    db = Ledger(root / 'consent.db', lifetime=origins.get('lifetime',3600))
     running, jobs, busy = {}, {}, set()
 
     async def shutdown(company):
@@ -94,7 +94,7 @@ def serve(directory):
         if not healthy(runtime) or db.recover(name) != live:
             raise web.HTTPForbidden()
         body = await request.read()
-        if not runtime.active or company in busy or running.get(company) is not runtime:
+        if not healthy(runtime) or company in busy or running.get(company) is not runtime or db.recover(name) != live:
             raise web.HTTPForbidden()
         if tail == 'runs':
             try:

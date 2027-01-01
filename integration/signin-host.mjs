@@ -81,11 +81,12 @@ try {
   const pin = createHash('sha256').update(new X509Certificate(cert).publicKey.export({type:'spki',format:'der'})).digest('base64')
   const tls = tlsServer({key:await readFile(lab+'/key'),cert},tunnel({host:address,port:apiPort}))
   const issuer = 'https://hermes.example.test:'+await listen(tls)
+  const service = [pkg+'/companion/install.py',issuer,board,pkg+'/.clipspan','--local-model',String(modelPort),'stories']
   async function restart() {
     await stop(broker)
     const socket = pkg+'/.clipspan/signin'
     const old = await stat(socket).catch(()=>null)
-    broker = launch(python,[pkg+'/companion/install.py',issuer,board,pkg+'/.clipspan','--local-model',String(modelPort),'stories'],host,env)
+    broker = launch(python,service,host,env)
     await wait(broker,async()=>{
       const next = await stat(socket).catch(()=>null)
       return next?.isSocket() && next.ctimeMs !== old?.ctimeMs
@@ -121,6 +122,19 @@ try {
   await wait(server,()=>server.ready)
   console.log('PASS stock server', image?'docker':'native')
   await journey({board,issuer,pin,password,peer,plugin:image?'/package':pkg,pkg,restart,startModel,mark:s=>{step=s}})
+  step = 'maintenance'
+  await stop(panel)
+  await stop(broker)
+  const maintenance = action => execFileSync(python,[...service,'--action',action],{cwd:host,env,stdio:'pipe',timeout:75000})
+  maintenance('update')
+  await restart()
+  await stop(broker)
+  step = 'host remove'
+  maintenance('remove')
+  await assert.rejects(stat(env.HERMES_HOME+'/plugins/clipspan'),{code:'ENOENT'})
+  assert.equal(await readFile(peer+'/SOUL.md','utf8'),'Perfil externo intacto')
+  assert.equal(await readFile(peer+'/config.yaml','utf8'),'{}\n')
+  console.log('PASS offline host refresh, restart, disable and archive')
   console.log('PASS journey complete',image?'docker':'native')
 } catch (error) {
   console.error('FAIL',step,error.name,error.stack?.match(/signin-(?:browser|host).mjs:\d+/g)?.join(','))

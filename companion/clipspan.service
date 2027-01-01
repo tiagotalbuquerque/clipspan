@@ -1,0 +1,20 @@
+[Unit]
+Description=Clipspan host connector
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=exec
+UMask=0077
+WorkingDirectory=%h
+EnvironmentFile=%h/.config/clipspan/instance.conf
+ExecStart=/usr/bin/env -i HOME=%h HERMES_HOME=%h/.hermes PATH=/usr/local/bin:/usr/bin:/bin ${PYTHON} -B ${INSTALLER} ${ISSUER} ${PANEL} ${SOCKET_DIR} --local-model ${MODEL_PORT} ${MODEL_NAME}
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=75
+KillMode=mixed
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

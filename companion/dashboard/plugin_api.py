@@ -113,7 +113,7 @@ async def show(request: Request, state: str):
                         '<label>Perfil <select name=profile required><option value="">Selecione</option>'
                         f'{options}</select></label>'
                         '<label>Nome se novo <input name=name maxlength=63></label>'
-                        f'<p>{notice}</p><p>Autoriza preparar apenas a rota e o pareamento deste CEO por uma hora. '
+                        f'<p>{notice}</p><p>Autoriza preparar apenas a rota e o pareamento deste CEO por até uma hora (ou menos, conforme a política da instalação). '
                         'Não autoriza sincronização nem alteração das instruções.</p>'
                         '<button name=decision value=allow>Autorizar pareamento</button></form>', headers=headers)
 

@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(dir=qa, prefix='j') as lab:
         assert all(f.isfile() and f.name.startswith('package/') and not any(
             p.startswith('.') for p in Path(f.name).parts) for f in files)
         for name in ('package.json','dist/ui/index.js','dist/worker.js','dist/manifest.js',
-                     'companion/install.py','companion/runtime.py','companion/broker.py','companion/provision.py',
+                     'companion/install.py','companion/clipspan.service','companion/runtime.py','companion/broker.py','companion/provision.py',
                      'companion/pair.py','companion/dashboard/plugin_api.py','companion/dashboard/landing.js',
                      'companion/dashboard/consent.py','companion/dashboard/manifest.json'):
             assert 'package/'+name in names, name

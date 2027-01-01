@@ -1,4 +1,28 @@
-# Migrar e reverter o mesmo CEO — 0.3.0-rc.5
+# Clipspan 0.3.0 — conectar, migrar e reverter
+
+Versão local sem publicação. Use uma instância Linux descartável e leia [o contrato e os limites](sign-in-lab.md). O procedimento abaixo substitui os comandos da RC5. Não use o `install.py` da raiz do repositório para esta integração.
+
+## Instalar uma vez por instância
+
+1. Confirme o hash independente do `.tgz` com `sha256sum`, inspecione `tar -tzf` e extraia com `tar -xzf "$PACOTE" -C "$DESTINO"` em diretório privado novo (0700). Preserve o pacote anterior. Use o mesmo UID no host e no contêiner. Reserve 18642 no loopback do Paperclip. A raiz de dados do Hermes fica fora da árvore do plugin. Não compartilhe contas sem confiança mútua nesse UID.
+2. Use uma instância Hermes com painel web autenticado e origem HTTPS dedicada, sem proxy que aceite Host arbitrário. Com o painel parado, inicie pelo Python do Hermes em ambiente limpo: `"$PYTHON" -B "$DESTINO/package/companion/install.py" "$ISSUER" "$PANEL" "$DESTINO/package/.clipspan" --local-model "$MODEL_PORT" "$MODEL_NAME"`. Origens sem barra final. O instalador roda em primeiro plano, ativa a extensão pela CLI e cria `signin` em `.clipspan`. O modelo local autorizado precisa responder no loopback; sem `--local-model`, só há pareamento. `--grant-seconds 60..3600` pode encurtar a concessão.
+3. Para supervisão, `companion/clipspan.service` é um modelo systemd de usuário. No laboratório, coloque-o no diretório de unidades do usuário descartável e forneça `~/.config/clipspan/instance.conf` (0600), uma linha `NOME=valor` por variável: `PYTHON`, `INSTALLER` (caminho absoluto do install.py do complemento), `ISSUER`, `PANEL`, `SOCKET_DIR`, `MODEL_PORT`, `MODEL_NAME`. Sem credenciais. Use o Python com Hermes importável sem PYTHONPATH. Inicie a unidade e aguarde o socket antes de iniciar o painel autenticado. O modelo não inicia o Paperclip, o servidor do modelo nem o painel Hermes.
+4. Monte `package` como `/package` somente leitura no Paperclip, incluindo o subdiretório `.clipspan` (não um socket individual). Não monte o HOME. No Paperclip autenticado instale pelo caminho local `/package` via `POST /api/plugins/install` com `packageName` igual ao caminho e `isLocalPath` verdadeiro. Confirme status `ready`. A instalação é administrativa; não há autorização prévia de perfis.
+
+## Usar pelo painel
+
+O operador precisa ser administrador da instância Paperclip e ter acesso autenticado ao Hermes. Escolha a empresa, **Entrar no Hermes**, confira origem, CEO e resumo das instruções, selecione o grupo e um perfil dedicado ou crie um novo. Autorize e aguarde a prova de identidade. Não há comando, edição de configuração, cópia de chave ou segunda intervenção administrativa por perfil. Não é acesso para usuários sem privilégio administrativo. Não habilite cartões. **Revisar migração** exige modelo disponível. Confira o texto, confirme a troca e verifique o mesmo CEO. **Reconectar** recupera uma concessão vigente; se expirou, entre e autorize de novo o mesmo destino.
+
+## Diagnóstico e retorno
+
+- Falha antes do login: confira origens, sessão, 18642, UID, montagem e socket `signin`. Falha após consentimento: verifique se nome, quadro e perfil estão livres, se houve mudança de revisão e se o modelo responde. Não registre URL de retorno, cabeçalhos, credenciais ou corpos. Não force outra migração se a revisão divergir.
+- Reverta o CEO antes de revogar. Confira adaptador, habilidades, AGENTS.md e SOUL.md. Revogue, confira o cofre e a configuração original em cada empresa. Pare edições, painel Hermes e conector; aguarde até cinco minutos por solicitações pendentes. A manutenção recusa concessões não revogadas, código modificado ou parâmetros diferentes.
+- Atualização offline entre pacotes com este contrato: copie a configuração por empresa para armazenamento privado, preserve os dois diretórios e os dados, restaure o estado anterior a qualquer pareamento e execute o comando do passo 2 pelo **novo** pacote com `--action update`. Remonte o novo diretório no mesmo caminho do Paperclip, use `POST /api/plugins/:id/upgrade` com a versão correspondente, atualize a unidade e reinicie. Confira identidade, versão, UI, configuração integral e `ready`. Para retornar, restaure primeiro a configuração ainda na versão nova, depois repita com o pacote anterior. A atualização não converte volumes RC5 nem garante compatibilidade entre esquemas distintos. Em caso de falha, não apague o diretório de dados: preserve a cópia `previous-*` e restaure o snapshot offline.
+- Desinstalação: após reversão e revogação, use `DELETE /api/plugins/:id` **sem purge**. Com painel e conector parados, repita o comando do passo 2 com `--action remove`. A CLI desativa a extensão e arquiva os dados e o código em `.hermes/clipspan-retired-*`. Não descarte o arquivo privado antes de conferir o retorno. Remova a unidade de teste e a montagem. Não reutilize a pasta arquivada para inicializar uma instância nova.
+
+---
+
+## Histórico — 0.3.0-rc.5, não executar na 0.3.0
 
 > Procedimento legado da RC5. Para o candidato com **Entrar no Hermes** use [o ensaio de consentimento](sign-in-lab.md). Não prepare chaves, gateway ou pareamento manualmente nesse fluxo.
 

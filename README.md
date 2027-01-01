@@ -1,6 +1,8 @@
 # Clipspan
 
-**Unreleased 0.3.0-rc.5:** [same-agent switch and recovery](docs/operator-switch.md) for a disposable Linux instance only. The download and installation instructions below refer to 0.2.1, not this candidate.
+**0.3.0 — local build, not published.** [Install the connector and sign in](docs/operator-switch.md) · [Reproduce the checks](docs/sign-in-lab.md). This workflow requires a host companion, authenticated Hermes web dashboard and Paperclip instance administrator. It does not grant task sync. Do not use the legacy installer below for this workflow.
+
+## Historical instructions for 0.2.1 only
 
 A community-built **Paperclip system plugin** for Hermes Kanban. One dedicated **Paperclip** board, one filterable tenant per participating organization. No changes to your default board. No separate sync daemon or Hermes plugin. Clipville is optional.
 

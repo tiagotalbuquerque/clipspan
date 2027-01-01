@@ -1,6 +1,6 @@
 {
   "name": "paperclip-plugin-clipspan",
-  "version": "0.3.0-rc.5",
+  "version": "0.3.0",
   "description": "Bidirectional task sync between Paperclip and a dedicated Hermes Kanban board",
   "type": "module",
   "license": "MIT",
@@ -23,6 +23,7 @@
     "companion/pair.py",
     "companion/create.py",
     "companion/install.py",
+    "companion/clipspan.service",
     "companion/broker.py",
     "companion/provision.py",
     "companion/runtime.py",

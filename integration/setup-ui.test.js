@@ -160,6 +160,10 @@ test('built setup page with React and SDK: blocked, linked, preview, stop', asyn
   await act(async () => root.render(React.createElement(mod.exports.ClipspanPage)))
   assert.deepEqual(actions, [])
   await select(all('select')[0], a)
+  // setup-status checks the local socket asynchronously, outside React's microtasks.
+  for (let i=0; i<100 && document.body.textContent.includes('Verificando o que'); i++) {
+    await act(async () => new Promise(resolve => setTimeout(resolve, 10)))
+  }
   assert.match(document.body.textContent, /Configuração pausada/)
   assert.deepEqual(actions, ['setup-status'])
   await select(all('select')[0], b)

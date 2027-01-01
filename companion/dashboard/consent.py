@@ -73,7 +73,9 @@ def boards(home):
 
 
 class Ledger:
-    def __init__(self, path, clock=time.time):
+    def __init__(self, path, clock=time.time, lifetime=3600):
+        check(type(lifetime) is int and 60 <= lifetime <= 3600)
+        self.lifetime = lifetime
         self.path, self.clock = path, clock
         with self.transaction() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS requests(
@@ -161,7 +163,7 @@ class Ledger:
             db.execute('DELETE FROM revoked WHERE company=?', (scope['company'],))
             check(db.execute('INSERT OR IGNORE INTO grants VALUES(?,?,?,?,?,?,?)',
                              (digest(handle), row['scope'], row['choice'], scope['company'],
-                              choice['profile'], choice['tenant'], self.clock()+3600)).rowcount)
+                              choice['profile'], choice['tenant'], self.clock()+self.lifetime)).rowcount)
         return handle
 
     def recover(self, profile):

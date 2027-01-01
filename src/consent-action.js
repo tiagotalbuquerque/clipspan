@@ -61,7 +61,12 @@ export function consentAction(ctx, home, requireOperator) {
           await ctx.state.set(key,{})
           return {clean:true}
         }
-        if (saved.handle) await privateRequest(home,'signin','/revoke',{scope:saved.scope,handle:saved.handle})
+        // A second tab or a reload can miss the UI's migration flag. Do not
+        // tear down the active CEO's route before the conditional undo.
+        if (saved.handle) {
+          if (saved.secret && (await leader(ctx,company)).gateway === 'http://127.0.0.1:18642/p/'+saved.profile) throw Error()
+          await privateRequest(home,'signin','/revoke',{scope:saved.scope,handle:saved.handle})
+        }
         else if (!saved.revoked) throw Error()
         for (const [state, entry] of pending) if (entry.scope.company === company) pending.delete(state)
         const {handle, ...binding} = saved

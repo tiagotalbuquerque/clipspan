@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         model_port = str(sock.getsockname()[1])
-    launch.extend(['--local-model',model_port,'stories'])
+    launch.extend(['--grant-seconds','90','--local-model',model_port,'stories'])
     broker = subprocess.Popen(launch, cwd=lab, env=env)
     for _ in range(1400):
         assert broker.poll() is None, 'host installer did not start broker'
@@ -99,6 +99,8 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
             code = re.search(r'"code": "([a-zA-Z0-9_-]{32})"', accepted.text)
             assert code and c.post(path, data=form).status_code == 403
             handle = call('exchange', state=state, code=code[1], verifier=verifier)['handle']
+            deadline = time.monotonic()+91
+            assert ipc.post('/exchange',json=dict(scope=scope,state=state,code=code[1],verifier=verifier)).status_code == 403
             assert call('resolve', handle=handle)['profile'] == 'test-ceo'
             assert ipc.post('/resolve', json=dict(scope=dict(scope, company=str(uuid4())), handle=handle)).status_code == 403
             credential = secrets.token_hex(32)
@@ -172,6 +174,10 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
             marker.rename(folder/'retired')
             assert ipc.get(route,headers=headers).status_code == 403
             (folder/'retired').rename(marker)
+            time.sleep(max(0,deadline-time.monotonic()))
+            assert ipc.get(route,headers=headers).status_code == 403
+            assert ipc.post('/resolve',json=dict(scope=scope,handle=handle)).status_code == 403
+            print('PASS real expiry after 90 seconds, replay refused')
             state = call('begin',challenge=challenge)['state']
             path = '/api/plugins/clipspan/consent/' + state
             page = c.get(path)
