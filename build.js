@@ -17,7 +17,7 @@ await build({
   outfile: 'dist/ui/index.js',
 })
 await copyFile('src/manifest.js', 'dist/manifest.js')
-await copyFile('src/operator.js', 'dist/ui/operator.js')
+await build({entryPoints: ['src/operator.js'], bundle: true, format: 'esm', outfile: 'dist/ui/operator.js'})
 await build({
   entryPoints: ['src/connect.js'],
   platform: 'node',
@@ -33,6 +33,9 @@ const result = await build({
   bundle: true,
   format: 'esm',
   outfile: 'dist/worker.js',
+  // Drop bundled SDK implementation comments, retaining license notices.
+  minifyWhitespace: true,
+  legalComments: 'eof',
   metafile: true,
   banner: {
     js: `import {createRequire as makeRequire} from 'node:module';const require=makeRequire(import.meta.url);`,

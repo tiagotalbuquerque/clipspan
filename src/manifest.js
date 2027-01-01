@@ -1,7 +1,7 @@
 export default {
   id: 'clipspan',
   apiVersion: 1,
-  version: '0.3.0-rc.1',
+  version: '0.3.0-rc.5',
   displayName: 'Clipspan',
   description: 'Sync selected Paperclip companies with a dedicated Hermes board.',
   author: 'Clipspan contributors',

@@ -1,6 +1,6 @@
 # Clipspan
 
-**Unreleased 0.3.0-rc.1:** [same-agent switch and recovery](docs/operator-switch.md) for a disposable Linux instance only. The download and installation instructions below refer to 0.2.1, not this candidate.
+**Unreleased 0.3.0-rc.5:** [same-agent switch and recovery](docs/operator-switch.md) for a disposable Linux instance only. The download and installation instructions below refer to 0.2.1, not this candidate.
 
 A community-built **Paperclip system plugin** for Hermes Kanban. One dedicated **Paperclip** board, one filterable tenant per participating organization. No changes to your default board. No separate sync daemon or Hermes plugin. Clipville is optional.
 

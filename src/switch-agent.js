@@ -8,12 +8,7 @@ const hash = (s) => createHash('sha256').update(s).digest('hex')
 function check(ok) {
   if (!ok) throw Error('Switch refused')
 }
-const bundle = [
-  'instructionsFilePath',
-  'instructionsRootPath',
-  'instructionsEntryFile',
-  'instructionsBundleMode',
-]
+import { clearInherited, splitSource } from './source.js'
 export function switchAgent(ctx, home) {
   const plans = new Map()
   const busy = new Set()
@@ -59,7 +54,7 @@ export function switchAgent(ctx, home) {
       plans.delete(companyId)
       return { cancelled: true }
     }
-    const fresh = op === 'preview'
+    const fresh = op === 'preview' || op === 'create'
     if (fresh) check(!state?.pending && (!plan || plan.stage === 'preview'))
     else
       check(
@@ -113,14 +108,9 @@ export function switchAgent(ctx, home) {
       a.budgetMonthlyCents,
     ]
     const sourceConfig = fresh ? a.adapterConfig : plan.sourceConfig
-    check(
-      sourceConfig.instructionsBundleMode === 'managed' &&
-        sourceConfig.instructionsEntryFile === 'AGENTS.md' &&
-        typeof sourceConfig.command === 'string' &&
-        Object.keys(sourceConfig).every((k) => [...bundle, 'command'].includes(k)),
-    )
-    const { command, ...paths } = sourceConfig
-    const destination = { ...paths, apiBaseUrl: gateway, apiKey }
+    const sourceType = fresh ? a.adapterType : plan.sourceType
+    const { paths, settings } = splitSource(sourceType, sourceConfig)
+    const destination = { ...paths, ...clearInherited(settings), apiBaseUrl: gateway, apiKey }
     const live = ['finish', 'undo'].includes(op)
     if (live) {
       const { projectionClass, projectionAllowlistKey, ...ref } = a.adapterConfig.apiKey
@@ -130,7 +120,7 @@ export function switchAgent(ctx, home) {
       destination.apiKey = a.adapterConfig.apiKey
     }
     check(
-      a.adapterType === (live ? 'hermes_gateway' : 'process') &&
+      a.adapterType === (live ? 'hermes_gateway' : sourceType) &&
         same(a.adapterConfig, live ? destination : sourceConfig),
     )
     const candidate = { ...a, adapterConfig: destination, adapterType: 'hermes_gateway' }
@@ -141,6 +131,15 @@ export function switchAgent(ctx, home) {
     check(e.invokable && e.assignable)
     const ticket = fresh ? randomUUID() : plan.ticket,
       digest = fresh ? hash(p.content) : plan.digest
+    if (op === 'create') {
+      check(!plan && p.confirm === true && typeof profile === 'string' &&
+        !['default', 'hermes'].includes(profile) &&
+        same(cfg, await ctx.config.get(companyId)))
+      // Only the separately authorized local creator can answer this operation.
+      const result = await pairedRequest(home, scope, '/create', { scope, user, digest })
+      check(result.created === profile)
+      return { created: profile }
+    }
     const key = await ctx.secrets.resolve(apiKey, { companyId, configPath: 'switchKey' })
     check(typeof key === 'string' && key.length >= 16)
     async function local(action) {
@@ -187,6 +186,7 @@ export function switchAgent(ctx, home) {
         expires,
         revision: p.revision,
         sourceConfig,
+        sourceType,
         stage: 'preview',
       })
       return { ticket, expires, gateway, apiKey }

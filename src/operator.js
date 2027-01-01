@@ -1,3 +1,4 @@
+import { clearInherited, splitSource } from './source.js'
 // Runs only in the Paperclip origin. No session material in bridge payloads.
 function check(ok) {
   if (!ok) throw Error('Revisão inválida. Confira o histórico e os dois arquivos antes de repetir.')
@@ -18,7 +19,14 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
 }
 const json = (x) => JSON.stringify(x)
 const uuid = (x) => typeof x === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(x)
-export async function reviewSwitch(plugin, companyId, profile) {
+export async function createSwitchProfile(plugin, companyId, profile, confirm) {
+  check(confirm === true && !['default', 'hermes'].includes(profile))
+  return prepare(plugin, companyId, profile, true)
+}
+export function reviewSwitch(plugin, companyId, profile) {
+  return prepare(plugin, companyId, profile, false)
+}
+async function prepare(plugin, companyId, profile, creating) {
   check(uuid(companyId) && /^[a-z][a-z0-9_-]{0,62}$/.test(profile))
   async function operator() {
     const session = await api('auth/get-session')
@@ -70,12 +78,8 @@ export async function reviewSwitch(plugin, companyId, profile) {
     }
   }
   const before = await read()
-  check(
-    before.type === 'process' &&
-      before.history.length &&
-      before.config.command &&
-      !/redacted|\*\*\*/i.test(before.config.command),
-  )
+  check(before.history.length)
+  const { settings } = splitSource(before.type, before.config)
   async function exclusive() {
     // Never send another company's roster to the bridge. Fail closed on incomplete access.
     const companies = await api('companies?scope=accessible')
@@ -107,6 +111,11 @@ export async function reviewSwitch(plugin, companyId, profile) {
     })
     check(data && !data.error)
     return data
+  }
+  if (creating) {
+    const result = await step('create', { confirm: true, content: before.content })
+    check(result.created === profile)
+    return result.created
   }
   const plan = await step('preview', { content: before.content })
   ticket = plan.ticket
@@ -145,7 +154,7 @@ export async function reviewSwitch(plugin, companyId, profile) {
       throw error
     }
     stage = 'undoing'
-    const back = await change(after, 'process', { command: before.config.command })
+    const back = await change(after, before.type, settings)
     check(json(back.config) === json(before.config))
     check((await step('restore')).restored)
     stage = 'restored'
@@ -155,6 +164,7 @@ export async function reviewSwitch(plugin, companyId, profile) {
     profile,
     source,
     name: leaders[0].name,
+    sourceType: before.type,
     gateway: plan.gateway,
     preview: before.content,
     expires: plan.expires,
@@ -170,6 +180,7 @@ export async function reviewSwitch(plugin, companyId, profile) {
       check((await step('approve', { confirm })).reserved)
       try {
         after = await change(before, 'hermes_gateway', {
+          ...clearInherited(settings),
           apiKey: plan.apiKey,
           apiBaseUrl: plan.gateway,
         })

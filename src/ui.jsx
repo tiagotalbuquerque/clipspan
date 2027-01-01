@@ -1,9 +1,10 @@
 import React from 'react'
 import { dashboardAddress } from './dashboard.js'
 import { LeadershipStep } from './leadership-step.jsx'
-import { reviewSwitch } from './operator.js'
+import { createSwitchProfile, reviewSwitch } from './operator.js'
 function SwitchStep({ plugin, companyId }) {
   const [profile, edit] = React.useState(''),
+    [draft, propose] = React.useState(null),
     [plan, set] = React.useState(null),
     [accepted, accept] = React.useState(false),
     [busy, lock] = React.useState(false),
@@ -13,7 +14,10 @@ function SwitchStep({ plugin, companyId }) {
     lock(true)
     say('')
     try {
-      if (op === 'review') set(await reviewSwitch(plugin, companyId, profile))
+      if (op === 'create') {
+        edit(await createSwitchProfile(plugin, companyId, draft, accepted))
+        say('Perfil criado e selecionado. Inicie o gateway exclusivo e o pareamento antes de revisar.')
+      } else if (op === 'review') set(await reviewSwitch(plugin, companyId, profile))
       else if (op === 'cancel') {
         await plan.cancel()
         set(null)
@@ -30,10 +34,12 @@ function SwitchStep({ plugin, companyId }) {
       }
     } catch {
       set(null)
-      say(
-        'Não foi possível confirmar. Não repita. Confira histórico, autorização, perfil e cópia de SOUL.md.',
+      say(op === 'create'
+        ? 'Criação não confirmada nesta migração. Confira a autorização local, o nome e os vínculos antes de repetir.'
+        : 'Não foi possível confirmar. Não repita. Confira histórico, autorização, perfil e cópia de SOUL.md.',
       )
     } finally {
+      propose(null)
       accept(false)
       lock(false)
     }
@@ -41,8 +47,21 @@ function SwitchStep({ plugin, companyId }) {
   return (
     <fieldset disabled={busy}>
       <legend>Migrar o mesmo CEO · teste local</legend>
-      {!plan ? (
+      {draft !== null ? (
         <>
+          <label>Nome do novo perfil <input value={draft} onChange={e => {
+            propose(e.target.value)
+            accept(false)
+          }} /></label>
+          <label><input type="checkbox" checked={accepted} onChange={e => accept(e.target.checked)} />
+            Autorizo criar {draft} sem copiar credenciais. Reverter o CEO não exclui este perfil.
+          </label>
+          <button type="button" disabled={!accepted || !draft} onClick={() => run('create')}>Criar e selecionar</button>
+          <button type="button" onClick={() => { propose(null); accept(false) }}>Cancelar criação</button>
+        </>
+      ) : !plan ? (
+        <>
+          <button type="button" onClick={() => { propose(''); accept(false); say('') }}>Criar perfil para migração</button>
           <label>
             Perfil reservado <input value={profile} onChange={(e) => edit(e.target.value)} />
           </label>
@@ -53,7 +72,7 @@ function SwitchStep({ plugin, companyId }) {
       ) : (
         <>
           <p>
-            {plan.name} · process → {plan.gateway} · {plan.profile}
+            {plan.name} · {plan.sourceType} → {plan.gateway} · {plan.profile}
           </p>
           <p>
             AGENTS.md em SOUL.md. A prévia vale cinco minutos. A reversão depende desta tela e do

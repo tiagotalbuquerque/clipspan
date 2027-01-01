@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { basename } from 'node:path'
 import { chromium } from '../.qa-local/node_modules/playwright-core/index.mjs'
 import { randomBytes } from 'node:crypto'
 export async function browserSession(app, base) {
@@ -45,6 +46,7 @@ export async function browserSession(app, base) {
       digest: createHash('sha256').update(content).digest('hex'),
       close: () => browser.close(),
       async run({
+        authorize, startPair, existingHome,
         companyId,
         agent,
         gateway,
@@ -66,13 +68,16 @@ export async function browserSession(app, base) {
         const config = () => api(path + '/configuration'),
           rev = () => api(path + '/config-revisions')
         await api(path, { title: 'Direção' }, 'PATCH')
+        const peer = basename(existingHome)
         const report = await api(`companies/${companyId}/agents`, {
-          name: 'Report',
-          role: 'engineer',
+          name: peer,
+          role: 'general',
           reportsTo: agent.id,
-          adapterType: 'process',
-          adapterConfig: { command: '/usr/bin/true' },
+          adapterType: 'hermes_gateway',
+          adapterConfig: { apiBaseUrl: gateway.replace('/p/demo', '/p/' + peer) },
         })
+        const external = () => api('agents/' + report.id + '/configuration')
+        const existing = await external()
         const identity = async () => {
           const a = await api(path)
           return [
@@ -113,15 +118,17 @@ export async function browserSession(app, base) {
           ),
           /400|403|404|422/,
         )
-        assert.equal((await config()).adapterType, 'process')
+        assert.equal((await config()).adapterType, agent.adapterType)
         console.log('PASS outsider and cross-company secret refused')
         const { readFile, writeFile } = await import('node:fs/promises')
-        const soul = profile + '/SOUL.md',
-          initial = 'Regra local.\n'
-        await writeFile(soul, initial, { mode: 0o600 })
+        const soul = profile + '/SOUL.md'
         const read = () => readFile(soul, 'utf8')
         const setup = { ...cfg, switchGateway: gateway, switchKey: { ...apiKey, version: 1 } }
-        await save(setup)
+        const click = (name) => page.getByRole('button', { name, exact: true }).click()
+        await (await import('./create-ui.mjs')).exercise({page, click, mount, save, setup, profile, peer, authorize, startPair})
+        assert.equal((await config()).configurationRevision, before.configurationRevision)
+        const initial = await read()
+        assert.equal(initial, '# Perfil isolado\n')
         const review = async (company = companyId) =>
           page.evaluate(
             async ([id, company]) => {
@@ -151,12 +158,19 @@ export async function browserSession(app, base) {
         await assert.rejects(page.evaluate(() => window.plan.approve(false)))
         assert.equal(await read(), initial)
         const race = await page.evaluate(async () =>
-          (await Promise.allSettled([window.plan.approve(true), window.plan.approve(true)]))
+          (await Promise.allSettled([window.plan.approve(true).catch(e => {window.err = e.stack.split('\n').filter(l=>l.includes('operator.js')).map(l=>l.split('operator.js').pop()).join(','); throw e}), window.plan.approve(true)]))
             .map((r) => r.status)
             .sort(),
         )
+        if (!race.includes('fulfilled')) {
+          const failed = await config()
+          console.error('FAIL post-switch', failed.adapterType, failed.status, Object.keys(failed.adapterConfig).join(','), (await rev()).length, await page.evaluate(() => window.err))
+        }
         assert.deepEqual(race, ['fulfilled', 'rejected'])
         assert.equal((await config()).adapterType, 'hermes_gateway')
+        const live = (await config()).adapterConfig
+        for (const key of Object.keys(before.adapterConfig))
+          if (!key.startsWith('instructions')) assert(live[key] == null)
         assert((await read()).includes(content))
         await assert.rejects(approve())
         assert.deepEqual(await identity(), original)
@@ -203,6 +217,8 @@ export async function browserSession(app, base) {
         console.log('PASS protected backup and conditional restore')
         assert.deepEqual(await identity(), original)
         // Mount the shipped entry point with React as the only host dependency.
+        async function mount() {
+        await page.goto(base + 'health')
         const { build } = await import('esbuild')
         const react = await build({
           stdin: {
@@ -239,10 +255,11 @@ export async function browserSession(app, base) {
           [react.outputFiles[0].text, id, companyId],
         )
         page.setDefaultTimeout(10000)
-        const click = (name) => page.getByRole('button', { name, exact: true }).click()
-        await page.getByLabel('Perfil reservado').fill('demo')
+        }
+        assert.equal(await page.getByLabel('Perfil reservado').inputValue(), 'demo')
         await click('Revisar migração')
         await page.getByText(content, { exact: true }).waitFor()
+        await page.getByText(agent.adapterType + ' →', {exact: false}).waitFor()
         await page.getByLabel(/Autorizo esta troca/).check()
         await click('Migrar CEO')
         await page.getByLabel(/Autorizo a reversão/).waitFor()
@@ -252,7 +269,19 @@ export async function browserSession(app, base) {
         await page.getByText(/Adaptador e SOUL.md restaurados/).waitFor()
         assert.equal(await read(), initial)
         assert.deepEqual((await config()).adapterConfig, before.adapterConfig)
-        console.log('PASS repeat through packaged React page and fresh approval')
+        assert.equal((await config()).adapterType, agent.adapterType)
+        assert.deepEqual((await external()).adapterConfig, existing.adapterConfig)
+        assert.equal((await external()).configurationRevision, existing.configurationRevision)
+        assert.equal(await readFile(existingHome+'/SOUL.md','utf8'), 'Perfil externo intacto')
+        assert.equal(await readFile(existingHome+'/config.yaml','utf8'), '{}\n')
+        await page.getByLabel('Perfil reservado').fill('')
+        await page.getByLabel('Perfil reservado').fill('demo')
+        await click('Revisar migração')
+        await page.getByText(content, {exact:true}).waitFor()
+        await click('Cancelar migração')
+        await page.getByLabel('Perfil reservado').waitFor()
+        assert.equal(await read(), initial)
+        console.log('PASS repeat through packaged React page and fresh approval', agent.adapterType, 'external unchanged')
         const current = await config()
         const rollback = (await rev())[0].id
         const native = { ...patch, expectedConfigurationRevision: current.configurationRevision }
@@ -279,7 +308,7 @@ export async function browserSession(app, base) {
           adapterConfig: { apiBaseUrl: gateway },
         })
         await assert.rejects(review())
-        assert.equal((await config()).adapterType, 'process')
+        assert.equal((await config()).adapterType, agent.adapterType)
         console.log('PASS duplicate external profile blocked')
       },
     }

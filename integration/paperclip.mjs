@@ -8,6 +8,8 @@ import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 const migration = process.argv.includes('--migration')
 const standard = process.argv.includes('--standard')
+const relay = process.argv.includes('--docker-worker') || process.argv.includes('--stdio-worker')
+if (relay) assert(standard && process.argv.includes('--codex'))
 const authenticated = migration || standard || process.argv.includes('--local-group')
 
 if (!process.argv.includes('--child')) {
@@ -18,11 +20,15 @@ if (!process.argv.includes('--child')) {
       const { execFileSync } = await import('node:child_process')
       execFileSync('tar', [
         '-xzf',
-        resolve('.qa-local/standard.tgz'),
+        resolve(process.env.CLIPSPAN_TEST_PACKAGE || '.qa-local/standard.tgz'),
         '-C',
         dir,
         '--strip-components=1',
       ])
+      if (relay) {
+        const { prepare } = await import('./worker-relay.mjs')
+        await prepare(dir, process.argv.includes('--docker-worker') ? process.env.CLIPSPAN_IMAGE : null)
+      }
     } else
       for (const f of ['dist', 'companion', 'package.json'])
         await cp(f, join(dir, f), { recursive: true })
@@ -90,8 +96,10 @@ if (!process.argv.includes('--child')) {
       return data
     }
     const profile = join(dir, '.hermes/profiles/demo')
-    await mkdir(profile, { recursive: true })
-    await writeFile(join(profile, 'config.yaml'), '{}\n')
+    const existingHome = standard ? join(dir, '.hermes/profiles', 'peer-' + randomBytes(6).toString('hex')) : profile
+    await mkdir(existingHome, { recursive: true, mode: 0o700 })
+    await writeFile(join(existingHome, 'config.yaml'), '{}\n')
+    if (standard) await writeFile(join(existingHome, 'SOUL.md'), 'Perfil externo intacto')
     const key = randomBytes(32).toString('hex')
     const dashboard = randomBytes(32).toString('hex')
     async function launch(file, ...args) {
@@ -104,7 +112,7 @@ if (!process.argv.includes('--child')) {
           stdio: ['ignore', 'pipe', 'pipe'],
           env: {
             HOME: dir,
-            HERMES_HOME: file === '-m' ? join(dir, '.hermes') : profile,
+            HERMES_HOME: file === '-m' || file.endsWith('create.py') ? join(dir, '.hermes') : profile,
             TMPDIR: dir,
             PATH: process.env.PATH,
             ...(local
@@ -114,7 +122,7 @@ if (!process.argv.includes('--child')) {
                     HERMES_DASHBOARD_SESSION_TOKEN: dashboard,
                     HERMES_KANBAN_DISPATCH_IN_GATEWAY: '0',
                   }
-                : { API_SERVER_KEY: key }),
+                : file.endsWith('create.py') ? {} : { API_SERVER_KEY: key }),
             PYTHONDONTWRITEBYTECODE: '1',
           },
         },
@@ -138,7 +146,14 @@ if (!process.argv.includes('--child')) {
           })
       })
     }
-    const port = await launch(resolve('integration/native_gateway.py'))
+    async function freePort() {
+      const socket = (await import('node:net')).createServer().listen(0, '127.0.0.1')
+      await once(socket, 'listening')
+      const port = socket.address().port
+      socket.close()
+      return String(port)
+    }
+    const port = standard ? await freePort() : await launch(resolve('integration/native_gateway.py'))
     const gateway = `http://127.0.0.1:${port}/p/demo`
     const { id: companyId } = await api('companies', {
       name: 'Disposable Demo',
@@ -201,6 +216,7 @@ if (!process.argv.includes('--child')) {
       '--skip-build',
       '--no-open',
     )
+    const codex = standard && process.argv.includes('--codex')
     let agent = await api(`companies/${companyId}/agents`, {
       name: 'Demo',
       role: 'ceo',
@@ -214,6 +230,24 @@ if (!process.argv.includes('--child')) {
     }
     console.log('Agent state', agent.status, agent.pauseReason, agent.lifecycleState)
     assert.equal(agent.lifecycleState, 'ready')
+    // Exercise an existing CEO, not Codex onboarding or a live inference probe.
+    if (codex) {
+      const desiredSkills = ['owner/repo/example-skill', 'a/repo/second', 'owner/repo/first',
+        'org/other/tool', 'org/other/alpha', 'owner/repo/last']
+      await api('agents/' + agent.id, {
+        adapterType: 'codex_local',
+        adapterConfig: {
+          model: 'gpt-5', modelReasoningEffort: 'high', cwd: dir, timeoutSec: 60, search: false,
+          fastMode: true, paperclipSkillSync: { desiredSkills },
+        },
+      }, 'PATCH')
+      agent = await api('agents/' + agent.id)
+      assert.equal(agent.adapterType, 'codex_local')
+      assert.equal(agent.adapterConfig.fastMode, true)
+      assert.deepEqual(agent.adapterConfig.paperclipSkillSync, { desiredSkills })
+      assert.equal(agent.lifecycleState, 'ready')
+      console.log('PASS existing codex_local CEO via native configuration')
+    }
     const cfg = {
       enabled: false,
       authorizedGroups: ['Design'],
@@ -221,11 +255,11 @@ if (!process.argv.includes('--child')) {
       baseUrl: `http://127.0.0.1:${panel}`,
       companies: [{ companyId, tenant: 'Design', mode: 'off' }],
     }
-    await save(cfg)
-    assert.deepEqual(await action('discover-tenants'), { tenants: [] })
-    console.log(
-      'PASS scoped secret resolved by Paperclip and accepted by disposable Hermes dashboard',
-    )
+    if (!relay) {
+      await save(cfg)
+      assert.deepEqual(await action('discover-tenants'), { tenants: [] })
+      console.log('PASS scoped secret resolved by Paperclip and accepted by disposable Hermes dashboard')
+    }
     if (process.argv.includes('--local-group') || standard) {
       // Reset only the disposable fixture before testing the alternate transport.
       await save({ enabled: false, authorizedGroups: ['Design'] })
@@ -242,7 +276,7 @@ if (!process.argv.includes('--child')) {
         'PASS distinct company grants; handoff to linked leadership without dashboard key',
       )
     }
-    await launch(
+    const pair = () => launch(
       join(dir, 'companion/pair.py'),
       companyId,
       'Design',
@@ -254,6 +288,23 @@ if (!process.argv.includes('--child')) {
     )
     if (standard) {
       await lab.run({
+        existingHome,
+        async authorize(name) {
+          await launch(join(dir, 'companion/create.py'), companyId, 'Design', agent.id,
+            cfg.baseUrl, gateway.replace('/p/demo', '/p/' + name), lab.user, lab.digest, '--approve')
+          const child = children.at(-1)
+          return async () => {
+            if (child.exitCode === null && !child.signalCode) {
+              const done = once(child, 'close')
+              child.kill()
+              await done
+            }
+          }
+        },
+        async startPair() {
+          assert.equal(await launch(resolve('integration/native_gateway.py'), port), port)
+          await pair()
+        },
         api,
         action,
         companyId,
@@ -269,8 +320,10 @@ if (!process.argv.includes('--child')) {
         dir,
       })
     } else if (migration) {
+      await pair()
       await lab.run({ api, action, companyId, agent, gateway, apiKey, cfg, profile, config })
     } else {
+      await pair()
       assert.equal((await action('setup-status')).leadership, true)
       const step = async (op, extra = {}) => {
         const r = await action('leadership', { op, profile: 'demo', ...extra })
@@ -384,7 +437,7 @@ if (!process.argv.includes('--child')) {
     }
     code = 0
   } catch (e) {
-    console.error('FAIL', e.message)
+    console.error('FAIL', e.message, e.stack?.split('\n').filter(l => l.includes('integration/')).join(' '))
   } finally {
     for (const p of children.reverse())
       if (p.exitCode === null && !p.signalCode) {
