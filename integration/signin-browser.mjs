@@ -201,7 +201,7 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     const {DatabaseSync} = await import('node:sqlite')
     const rows = ()=>{
       const db = new DatabaseSync(process.env.HOME+'/host/.hermes/clipspan/organizations/'+id+'/.hermes/kanban/boards/org-'+id+'/kanban.db',{readOnly:true})
-      try {return db.prepare('SELECT title,tenant FROM tasks').all()} finally {db.close()}
+      try {return db.prepare('SELECT id,title,tenant,status,body,assignee FROM tasks').all()} finally {db.close()}
     }
     assert.equal(rows().length,0)
     const issue=await api(`companies/${id}/issues`,{title:'Lab example',status:'backlog',priority:'medium',scope:'board'})
@@ -234,8 +234,18 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     assert.equal(rows().length,1)
     assert.equal(rows()[0].tenant,'org-'+id)
     assert.equal(rows()[0].title,issue.title)
+    const [initialCard]=rows()
+    assert.equal(initialCard.status,'triage')
+    await api('issues/'+issue.id,{status:'done',description:'Lab completed'},'PATCH')
     await trigger()
-    assert.equal(rows().length,1)
+    const [completed]=rows()
+    assert.equal(completed.id,initialCard.id)
+    assert.equal(completed.status,'done')
+    assert.equal(completed.assignee,null)
+    assert.match(completed.body,/ · done\n\nLab completed$/)
+    await trigger()
+    assert.deepEqual(rows(),[completed])
+    console.log('PASS job triage to done with changed body, same unassigned ID, replay unchanged')
     await click('Desligar cartões')
     await button('Prévia dos cartões').waitFor()
     await api('issues/'+issue.id,{title:'Not copied'},'PATCH')

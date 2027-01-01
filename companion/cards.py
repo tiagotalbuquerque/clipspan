@@ -35,7 +35,17 @@ def access(home, tenant, op, args):
         patch = {k:v for k,v in fields.items() if v!=before[k]}
         if patch:
             from plugins.kanban.dashboard.plugin_api import update_task, UpdateTaskBody
-            if patch.get('status') in ('done','review'):
+            # Route unsupported direct edges through the native, dependency-gated
+            # ready action. Only unassigned cards on the dedicated board qualify.
+            target = patch.get('status')
+            via_ready = {'blocked': ('triage','review','done'),
+                         'review': ('triage','blocked','done','todo'),
+                         'done': ('triage','todo')}
+            if before['status'] in via_ready.get(target, ()):
+                update_task(task,UpdateTaskBody(status='ready'),board=tenant)
+                current = row(kb.get_task(conn,task))
+                check(current == dict(before,status='ready'))
+            if target in ('done','review'):
                 summary = 'Estado espelhado do Paperclip pelo Clipspan.'
                 transition = kb.complete_task if patch.pop('status')=='done' else kb.request_review
                 check(transition(conn,task,summary=summary))

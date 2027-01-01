@@ -38,7 +38,7 @@ export function cardConsent(ctx,link){
     check(!busy.has(id));busy.add(id)
     try{return await fn()}finally{busy.delete(id)}
   }
-  async function execute(id,mode,dryRun,{binding,h}){
+  async function execute(id,mode,dryRun,{binding,h},activation){
     h={...h}
     check(['observe','bidirectional'].includes(mode))
     const tenant=binding.tenant,companyId=id
@@ -51,13 +51,19 @@ export function cardConsent(ctx,link){
       for(const op of ['create','update']){
         const write=client[op]
         client[op]=async(...args)=>{
-          check(!dryRun && same(await ctx.state.get(permission(id)),{binding,mode}) && same((await link(id)).binding,binding))
+          check(!dryRun && same(await ctx.state.get(permission(id)),{binding,mode,activation}) && same((await link(id)).binding,binding))
           return write(...args)
         }
       }
     }
-    const result=await sync({companyId,tenant,mode,dryRun,p,h,load:async()=>structuredClone(await ctx.state.get(state)),
-      save:async value=>{check(!dryRun);await ctx.state.set(state,value)}})
+    // A new approval resets inbound eligibility, never the ledger or pending writes.
+    const load=async()=>{
+      const prior=structuredClone(await ctx.state.get(state))
+      if(prior && prior.activation!==activation) prior.mode='observe'
+      return prior
+    }
+    const result=await sync({companyId,tenant,mode,dryRun,p,h,load,
+      save:async value=>{check(!dryRun);await ctx.state.set(state,{...value,activation})}})
     return {created:result.created,updated:result.updated,unchanged:result.unchanged,conflicts:result.conflicts.length,
       errors:result.errors.length,stamp:hash(snapshot)}
   }
@@ -78,16 +84,17 @@ export function cardConsent(ctx,link){
         check(!active?.binding && ['preview','enable'].includes(op))
         const plan=previews.get(id);previews.delete(id)
         if(op==='enable')check(confirm===true && plan && plan.nonce===nonce && plan.mode===mode && same(plan.binding,binding) && plan.until>Date.now())
-        const result=await execute(id,mode,true,dest)
+        const activation=op==='preview'?randomUUID():plan.activation
+        const result=await execute(id,mode,true,dest,activation)
         check(!result.errors && !result.conflicts)
         if(op==='preview'){
           const nonce=randomUUID()
-          previews.set(id,{nonce,mode,binding,result,until:Date.now()+120000})
+          previews.set(id,{nonce,mode,binding,activation,result,until:Date.now()+120000})
           const {stamp,...counts}=result
           return {...counts,nonce}
         }
         check(same(result,plan.result) && same((await link(id)).binding,binding))
-        await ctx.state.set(permission(id),{binding,mode})
+        await ctx.state.set(permission(id),{binding,mode,activation})
         return {mode}
       })
     },
@@ -96,8 +103,8 @@ export function cardConsent(ctx,link){
         const active=await ctx.state.get(permission(id))
         if(!active?.binding)return
         const dest=await link(id)
-        check(same(active.binding,dest.binding))
-        const result=await execute(id,active.mode,false,dest)
+        check(active.activation && same(active.binding,dest.binding))
+        const result=await execute(id,active.mode,false,dest,active.activation)
         check(!result.errors && !result.conflicts)
         return result
       })
