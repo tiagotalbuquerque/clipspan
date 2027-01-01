@@ -31,6 +31,9 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     const {id:key} = await api('plugins/install',{packageName:plugin,isLocalPath:true})
     const settings = async c => (await api(`plugins/${key}/config?companyId=${c}`))?.configJson ?? {}
     const secrets = c => api(`companies/${c}/secrets`)
+    const previous = {enabled:false,dryRun:true,baseUrl:'https://previous.example.test',
+      companies:[{companyId:id,tenant:'org-'+id,mode:'off'}],authorizedGroups:['org-'+id]}
+    await api(`plugins/${key}/config`,{companyId:id,configJson:previous})
     const agent = async c => {
       const {id} = await api(`companies/${c}/agents`,{name:'Director',role:'ceo',adapterType:'process',adapterConfig:{command:'/usr/bin/true'}})
       const path = 'agents/'+id
@@ -108,7 +111,7 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
       await p.getByText(c,{exact:true}).waitFor()
       assert.equal(new URL(p.url()).origin,issuer)
       assert(!(await p.locator('select[name=profile] option').allTextContents()).includes('external-peer'))
-      await p.locator('select[name=tenant]').selectOption('diretoria-'+c)
+      await p.locator('select[name=tenant]').selectOption('org-'+c)
     }
     await consent(p,id)
     await p.getByText('Negar',{exact:true}).click()
@@ -135,7 +138,7 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     const cfg = await settings(id)
     assert.equal(cfg.switchKey.type,'secret_ref')
     assert.deepEqual((await secrets(id)).map(s=>s.id),[cfg.switchKey.secretId])
-    assert.deepEqual(cfg.authorizedGroups,['diretoria-'+id])
+    assert.deepEqual(cfg.authorizedGroups,['org-'+id])
     const groups = await api(`plugins/${key}/bridge/action`,{key:'discover-tenants',companyId:id,params:{}})
     assert.deepEqual(groups.data.tenants,cfg.authorizedGroups)
     assert.equal(cfg.enabled,false)
@@ -194,6 +197,12 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     assert.notEqual(live.configurationRevision,original.configurationRevision)
     assert.deepEqual(await identity(),initial)
     assert((await soul()).includes(content))
+    mark('resume after migration')
+    await restart()
+    await mount()
+    await click('Reconectar')
+    await paired()
+    await page.getByLabel(/Autorizo a reversão/).waitFor()
     mark('undo')
     await page.getByLabel(/Autorizo a reversão/).check()
     await click('Reverter migração')
@@ -209,9 +218,21 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     mark('revoke')
     await click('Revogar consentimento')
     await page.getByText('Consentimento revogado.').waitFor()
+    assert.equal((await secrets(id)).length,0)
+    assert(!(await settings(id)).switchKey)
     await assert.rejects(stat(socket),{code:'ENOENT'})
     await click('Reconectar')
     await page.getByText(/Autorização não confirmada/).waitFor()
+    mark('fresh consent to existing profile')
+    await approve(false)
+    const replacement = await settings(id)
+    assert.notEqual(replacement.switchKey.secretId,cfg.switchKey.secretId)
+    assert.equal((await secrets(id)).length,1)
+    assert.equal(await soul(),before)
+    await click('Revogar consentimento')
+    await page.getByText('Consentimento revogado.').waitFor()
+    assert.equal((await secrets(id)).length,0)
+    console.log('PASS fresh credential for existing profile, no stale references')
     for (const [a,old] of [[second,unrelated],[external.id,outside]]) {
       const now = await config(a)
       assert.equal(now.configurationRevision,old.configurationRevision)
@@ -219,7 +240,7 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     }
     assert.equal(await readFile(peer+'/SOUL.md','utf8'),'Perfil externo intacto')
     assert.equal(await readFile(peer+'/config.yaml','utf8'),'{}\n')
-    assert.equal((await settings(id)).enabled,false)
+    assert.deepEqual(await settings(id),previous)
     console.log('PASS revocation, external agent and profile preserved')
   } finally { await browser.close() }
 }

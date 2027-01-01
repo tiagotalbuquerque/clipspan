@@ -31,6 +31,10 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
     assert install.is_file(), 'host installation not packaged'
     sockets = Path(lab) / '.clipspan'
     launch = [sys.executable, str(install), origin, board, str(sockets)]
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        model_port = str(sock.getsockname()[1])
+    launch.extend(['--local-model',model_port,'stories'])
     broker = subprocess.Popen(launch, cwd=lab, env=env)
     for _ in range(1400):
         assert broker.poll() is None, 'host installer did not start broker'
@@ -112,6 +116,13 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
             assert ipc.get('/p/test-ceo/api/sessions',headers=headers).status_code in (403,404)
             bridge = root / 'integration/route.mjs'
             assert bridge.exists(), 'missing Paperclip loopback transport'
+            llama = root/'.qa-local/llama'
+            model = subprocess.Popen([llama/'llama-server','-m',root/'.qa-local/stories.gguf','-a','stories',
+                '-c','65536','--override-kv','llama.context_length=int:65536',
+                '-b','128','-ub','64','--no-warmup','--grammar',r'root ::= "<|im_start|>assistant\n"? " "? [a-zA-Z]{1,8}',
+                '-n','24','-t','1','-np','1','--host','127.0.0.1','--port',model_port,
+                '--chat-template','chatml'],cwd=lab,env=dict(HOME=lab,PATH=env['PATH'],
+                LD_LIBRARY_PATH=str(llama/'usr/lib/x86_64-linux-gnu')),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             node = subprocess.Popen(['node',str(bridge),lab],cwd=lab,env=env,stdout=subprocess.PIPE)
             try:
                 assert node.stdout.readline().strip() == b'READY'
@@ -120,7 +131,20 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
                     assert loop.get(url,headers=headers).status_code == 200
                     assert loop.get(url,headers=dict(headers,Origin=board)).status_code == 403
                     assert loop.get(url).status_code == 403
+                    runs = paired['gateway']+'/v1/runs'
+                    started = loop.post(runs,json={'input':'Hello'},headers=headers,timeout=30)
+                    assert started.is_success, started.status_code
+                    rid = started.json()['run_id']
+                    for _ in range(120):
+                        result = loop.get(runs+'/'+rid,headers=headers).json()
+                        if result['status'] not in ('queued','pending','running','in_progress','accepted'):
+                            break
+                        time.sleep(.5)
+                    assert result['status']=='completed' and result.get('output','').strip(), result['status']
+                    print('PASS nonempty local inference via adapter /v1/runs')
             finally:
+                model.terminate()
+                model.wait(timeout=10)
                 node.terminate()
                 node.wait(timeout=5)
             proof = dict(companyId=scope['company'], target=scope['target'], origin=origin,
@@ -140,6 +164,14 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
                         break
                 except httpx.TransportError:
                     time.sleep(.05)
+            assert ipc.get(route,headers={'Authorization':'Bearer '+secrets.token_hex(32)}).status_code == 403
+            assert ipc.get(route,headers=headers).status_code == 200
+            print('PASS authorized route recovers without UI after restart')
+            folder = home/'clipspan/organizations'/scope['company']/'.hermes/kanban/boards'/form['tenant']
+            marker = folder/'board.json'
+            marker.rename(folder/'retired')
+            assert ipc.get(route,headers=headers).status_code == 403
+            (folder/'retired').rename(marker)
             state = call('begin',challenge=challenge)['state']
             path = '/api/plugins/clipspan/consent/' + state
             page = c.get(path)
@@ -157,6 +189,9 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
             assert ipc.get(route,headers=headers).status_code == 200
             print('PASS broker restart, existing profile, renewed authorization')
             call('revoke', handle=handle)
+            base = home/'clipspan/organizations'/scope['company']
+            assert not (base/'route.key').exists()
+            assert not (base/'.hermes/profiles/test-ceo/.env').exists()
             assert ipc.get(route,headers=headers).status_code == 403
             assert not (sockets / scope['company']).exists()
             assert ipc.post('/resolve', json=dict(scope=scope, handle=handle)).status_code == 403

@@ -3,13 +3,18 @@ import { dashboardAddress } from './dashboard.js'
 import { LeadershipStep } from './leadership-step.jsx'
 import { createSwitchProfile, reviewSwitch } from './operator.js'
 import { startSignIn, takeReturn } from './sign-in.js'
-function SwitchStep({ plugin, companyId, pairedProfile }) {
+function SwitchStep({ plugin, companyId, pairedProfile, linked, migration }) {
   const [profile, edit] = React.useState(pairedProfile ?? ''),
     [draft, propose] = React.useState(null),
     [plan, set] = React.useState(null),
     [accepted, accept] = React.useState(false),
     [busy, lock] = React.useState(false),
     [message, say] = React.useState('')
+  React.useEffect(() => {
+    if (!linked) return
+    const timer = setTimeout(()=>run('review'),0)
+    return ()=>clearTimeout(timer)
+  }, [linked])
   async function run(op) {
     if (busy) return
     lock(true)
@@ -24,12 +29,14 @@ function SwitchStep({ plugin, companyId, pairedProfile }) {
         set(null)
       } else if (accepted && op === 'approve') {
         await plan.approve(true)
+        migration?.(true)
         set({ ...plan, applied: true })
         say(
           'Troca verificada. Antes de sair, decida se deseja reverter. Para liberar cartões, confirme o vínculo separadamente.',
         )
       } else if (accepted && op === 'undo') {
         await plan.undo(true)
+        migration?.(false)
         set(null)
         say('Adaptador e SOUL.md restaurados. Cartões desligados.')
       }
@@ -76,8 +83,7 @@ function SwitchStep({ plugin, companyId, pairedProfile }) {
             {plan.name} · {plan.sourceType} → {plan.gateway} · {plan.profile}
           </p>
           <p>
-            AGENTS.md em SOUL.md. A prévia vale cinco minutos. A reversão depende desta tela e do
-            pareamento ativo.
+            AGENTS.md em SOUL.md. A prévia vale cinco minutos. Se sair, reconecte para reverter antes de revogar.
           </p>
           <pre style={{ whiteSpace: 'pre-wrap' }}>{plan.preview}</pre>
           <label>
@@ -104,13 +110,13 @@ function SwitchStep({ plugin, companyId, pairedProfile }) {
   )
 }
 
-async function api(path, body) {
+async function api(path, body, method = body ? 'POST' : 'GET') {
   const res = await fetch('/api/' + path, {
     credentials: 'same-origin',
     cache: 'no-store',
     signal: AbortSignal.timeout(45000),
     redirect: 'error',
-    method: body ? 'POST' : 'GET',
+    method,
     headers: {
       Accept: 'application/json',
       ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -146,10 +152,25 @@ const modes = [
 ]
 function DashboardLogin({ companyId, plugin, returning }) {
   const [paired, select] = React.useState(null)
+  const [linked, migration] = React.useState(false)
   const [status, report] = React.useState('')
   const [pending, wait] = React.useState(false)
   const current = React.useRef(null)
   React.useEffect(() => () => current.current?.abort(), [])
+  React.useEffect(() => {
+    if (returning?.current || !returning) return
+    let active = true
+    api('auth/get-session').then(({user})=>api(`plugins/${encodeURIComponent(plugin)}/bridge/action`,{
+      key:'hermes-signin',companyId,params:{companyId,operator:user.id,origin:location.origin,op:'session'},
+    })).then(({data})=>{
+      if (!active || current.current) return
+      if (data?.authenticated) {
+        migration(data.linked)
+        report(`Autorização ativa: ${data.profile} · ${data.tenant}. Use Reconectar para verificar o destino.`)
+      } else if (data?.cleanup) report('Limpeza pendente. Repita a revogação para concluir.')
+    }).catch(()=>{if (active && !current.current) report('Sessão não confirmada. Entre novamente para renovar.')})
+    return ()=>{ active=false }
+  },[companyId,plugin,returning])
   React.useEffect(() => {
     if (returning?.current?.companyId !== companyId) return
     const timer = setTimeout(() => {
@@ -164,31 +185,34 @@ function DashboardLogin({ companyId, plugin, returning }) {
     const controller = new AbortController()
     current.current = controller
     wait(true)
-    report(mode === 'revoke' ? 'Revogando…' : 'Confirme a empresa e o perfil no Hermes.')
+    report(mode === 'revoke' ? 'Revogando…' : mode === 'resume' ? 'Verificando autorização, rota e perfil…' : 'Confirme a empresa e o perfil no Hermes.')
     try {
       const result = await startSignIn(api, plugin, companyId, controller.signal, mode)
       if (result.redirecting) return
-      select(result.paired && result.providerReady ? result.profile : null)
+      if (result.paired || result.revoked) migration(!!result.linked)
+      select(result.paired && (result.providerReady || result.linked) ? result : null)
       report(result.denied ? 'Conexão recusada.' : result.revoked ? 'Consentimento revogado.' :
-        `Perfil ${result.profile} confirmado no grupo ${result.tenant}. ` + (result.providerReady
+        `Autenticado no Hermes. Perfil ${result.profile} confirmado no grupo ${result.tenant}. Cartões desligados. ` + (result.providerReady
           ? 'Revise a migração separadamente.'
           : 'Provedor indisponível. Migração bloqueada. Reconecte quando o modelo local responder.'))
     } catch {
-      report(controller.signal.aborted ? 'Cancelado.' : 'Autorização não confirmada. Tente entrar nesta aba. Se AGENTS.md mudou, revogue o consentimento anterior antes de entrar novamente.')
+      if (mode === 'revoke') select(null)
+      report(controller.signal.aborted ? 'Cancelado.' : mode === 'revoke' ? 'Limpeza não confirmada. Se o CEO usa a rota, reconecte e reverta a migração antes de repetir a revogação.' : 'Autorização não confirmada. Se já autorizou, use Reconectar. Se expirou, entre novamente. Se AGENTS.md mudou, revogue o consentimento anterior antes de entrar novamente.')
     } finally {
       current.current = null
       wait(false)
     }
   }
   return <div>
-    <p>Use sua conta somente na janela do Hermes. Os cartões continuam desligados.</p>
+    <p>Use sua conta somente na janela do Hermes. A configuração inativa anterior será guardada para a desconexão. Os cartões continuam desligados.</p>
     <button type="button" disabled={pending} onClick={() => run('begin')}>Entrar no Hermes</button>
     <button type="button" disabled={pending} onClick={() => run('tab')}>Entrar nesta aba</button>
     <button type="button" disabled={pending} onClick={() => run('resume')}>Reconectar</button>
     {pending ? <button type="button" onClick={() => current.current?.abort()}>Cancelar</button> :
-      <button type="button" onClick={() => run('revoke')}>Revogar consentimento</button>}
+      <button type="button" disabled={linked} onClick={() => run('revoke')}>Revogar consentimento</button>}
+    {linked && <p>Reverta a migração antes de desconectar para não deixar o CEO sem acesso.</p>}
     <p role="status">{status}</p>
-    {paired && <SwitchStep key={paired} plugin={plugin} companyId={companyId} pairedProfile={paired} />}
+    {paired && <SwitchStep key={paired.profile} plugin={plugin} companyId={companyId} pairedProfile={paired.profile} linked={paired.linked} migration={migration} />}
   </div>
 }
 

@@ -44,6 +44,34 @@ def same_destination(original, current):
     return dict(original, digest=current['digest']) == current
 
 
+def authorized_owner(base, identity):
+    owner = base/'owner.json'
+    return (base.resolve() == base and not owner.is_symlink() and
+            (not owner.exists() or json.loads(owner.read_text()) == {'identity':identity}))
+
+
+def boards(home):
+    # Read only the identity markers of dedicated boards, never tasks or the
+    # dashboard process's default board. The directory, not JSON, owns the slug.
+    directory = home / 'kanban/boards'
+    check(directory.resolve() == directory)
+    found = {}
+    if directory.is_dir():
+        for board in directory.iterdir():
+            if board.is_symlink() or board.name == 'default' or not re.fullmatch('[a-z0-9][a-z0-9_-]{0,62}', board.name):
+                continue
+            marker, database = board/'board.json', board/'kanban.db'
+            if not all(p.is_file() and not p.is_symlink() and p.stat().st_nlink == 1 for p in (marker,database)):
+                continue
+            try:
+                info = json.loads(marker.read_text())
+            except (ValueError, OSError):
+                continue
+            if isinstance(info, dict) and not info.get('archived') and info.get('slug') == board.name:
+                found[board.name] = str(info.get('name') or board.name)[:100]
+    return found
+
+
 class Ledger:
     def __init__(self, path, clock=time.time):
         self.path, self.clock = path, clock
@@ -135,6 +163,13 @@ class Ledger:
                              (digest(handle), row['scope'], row['choice'], scope['company'],
                               choice['profile'], choice['tenant'], self.clock()+3600)).rowcount)
         return handle
+
+    def recover(self, profile):
+        with self.transaction() as db:
+            row = db.execute('SELECT scope,choice,expires FROM grants WHERE profile=? AND expires>?',
+                             (profile,self.clock())).fetchone()
+            if row:
+                return json.loads(row['scope']), dict(json.loads(row['choice']), expires=row['expires'])
 
     def resolve(self, handle, scope):
         with self.transaction() as db:

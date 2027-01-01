@@ -22,6 +22,22 @@ class ConsentTest(unittest.TestCase):
         self.verifier = secrets.token_hex(32)
         self.state = self.store.begin(self.scope, hashlib.sha256(self.verifier.encode()).hexdigest())
 
+    def test_discovery_only_returns_live_company_boards(self):
+        import json, plugin_api as panel
+        panel.root = Path(self.tmp.name)
+        company = self.scope['company']
+        for slug in ('finance', 'archived', 'default', 'foreign'):
+            owner = str(uuid4()) if slug == 'foreign' else company
+            board = panel.root/'organizations'/owner/'.hermes/kanban/boards'/slug
+            board.mkdir(parents=True)
+            (board/'board.json').write_text(json.dumps(dict(slug=slug,name='Team', archived=slug=='archived')))
+            (board/'kanban.db').touch()
+        self.assertEqual(set(panel.groups(self.scope,'owner')), {'finance','org-'+company})
+        base = panel.root/'organizations'/company
+        (base/'owner.json').write_text(json.dumps({'identity':'owner'}))
+        self.assertEqual(panel.groups(self.scope,'someone-else'),{})
+        self.assertEqual(panel.eligible(self.scope,'someone-else'),[])
+
     def test_tab_return_is_pinned_and_consumed(self):
         challenge = hashlib.sha256(self.verifier.encode()).hexdigest()
         for path in ['//evil', '/\\evil', '/%2fhost', '/a/../api', '/a?next=x', 'https://evil', '/a#x']:
@@ -50,6 +66,16 @@ class ConsentTest(unittest.TestCase):
         self.store.revoke(grant,self.scope)
         with self.assertRaises(PermissionError):
             self.store.exchange(state,self.scope,code,self.verifier)
+
+    def test_recovery_requires_live_authorization(self):
+        from consent import Ledger
+        code = self.store.decide(self.state,'owner','finance','test-ceo',False)
+        handle = self.store.exchange(self.state,self.scope,code,self.verifier)
+        self.assertTrue(hasattr(self.store,'recover'))
+        self.assertEqual(Ledger(self.db).recover('test-ceo')[0],self.scope)
+        self.assertIsNone(Ledger(self.db,lambda:10**12).recover('test-ceo'))
+        self.store.revoke(handle,self.scope)
+        self.assertIsNone(self.store.recover('test-ceo'))
 
     def test_scoped_exchange(self):
         code = self.store.decide(self.state, 'owner', 'finance', 'test-ceo', False)

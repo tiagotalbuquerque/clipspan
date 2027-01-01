@@ -152,7 +152,17 @@ async def serve(args):
                 moved.unlink()
 
             lock = asyncio.Lock()
-            current = None
+            journal = path.parent / '.clipspan-switch.json'
+            current = tuple(json.loads(read(journal))) if journal.exists() else None
+            def record(value):
+                nonlocal current
+                if value is None:
+                    journal.unlink()
+                else:
+                    temp = path.parent / ('.clipspan-' + secrets.token_hex(16))
+                    create(temp,json.dumps(value))
+                    os.replace(temp,journal)
+                current = value
             async def switch(request):
                 nonlocal current
                 body = await request.json()
@@ -166,22 +176,23 @@ async def serve(args):
                             and not await provider_ready()):
                         raise web.HTTPConflict()
                     ticket = str(UUID(body['ticket']))
+                    revision = hashlib.sha256(body.get('next','').encode()).hexdigest()
                     backup = path.parent / ('.clipspan-' + ticket + '.bak')
                     if op in ('restore', 'apply', 'verify') and read(backup) != body['before']:
                         raise web.HTTPConflict()
                     if op == 'reserve' and current is None and read(path) == body['before']:
                         create(backup, body['before'])
-                        current = (ticket, body['next'], 'pending')
-                    elif op == 'apply' and current == (ticket, body['next'], 'pending'):
+                        record((ticket, revision, 'pending'))
+                    elif op == 'apply' and current == (ticket, revision, 'pending'):
                         replace(body['before'], body['next'])
-                        current = (ticket, body['next'], 'applied')
-                    elif op == 'restore' and current and current[:2] == (ticket, body['next']):
+                        record((ticket, revision, 'applied'))
+                    elif op == 'restore' and current and current[:2] == (ticket, revision):
                         if read(path) == body['next']:
                             replace(body['next'], body['before'])
                         if read(path) != read(backup):
                             raise web.HTTPConflict()
-                        current = None
-                    elif op == 'verify' and current and current[:2] == (ticket, body['next']):
+                        record(None)
+                    elif op == 'verify' and current and current[:2] == (ticket, revision):
                         if read(path) not in (body['before'], body['next']):
                             raise web.HTTPConflict()
                     elif op != 'inspect':

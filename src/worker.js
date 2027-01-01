@@ -106,7 +106,7 @@ export function makePlugin(deps) {
             ? await groupOffer(home, context.companyId).catch(() => null)
             : null
         return {
-          ...((!cfg?.baseUrl || cfg?.switchGateway?.startsWith('http://127.0.0.1:18642/p/')) &&
+          ...((!cfg?.localGrant || cfg?.switchGateway?.startsWith('http://127.0.0.1:18642/p/')) &&
             await local.available('signin') ? {signIn:true} : {}),
           ...(offer &&
           !deps?.authorizedGroups &&

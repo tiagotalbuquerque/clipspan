@@ -3,21 +3,34 @@ import { dashboardAddress } from './dashboard.js'
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 export function pairingConfig(previous,companyId,choice,secretId) {
   const {profile,tenant,origin} = choice
-  if (!uuid.test(companyId) || !uuid.test(secretId) || !['org-'+companyId,'diretoria-'+companyId].includes(tenant) ||
+  if (!uuid.test(companyId) || !uuid.test(secretId) ||
+      (!choice.authorized && tenant !== 'org-'+companyId) ||
+      !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(tenant) || tenant === 'default' ||
       !/^[a-z][a-z0-9_-]{0,62}$/.test(profile) || ['default','hermes'].includes(profile) ||
       !origin || dashboardAddress(origin).origin !== origin || previous.enabled || previous.switchKey ||
-      previous.switchGateway || previous.token || previous.localGrant || previous.linkApproval ||
-      previous.companies?.length || previous.authorizedGroups?.length || previous.baseUrl) throw Error()
-  return {...previous, baseUrl:origin, enabled:false, dryRun:true, localGrant:crypto.randomUUID(),
+      previous.switchGateway || previous.localGrant || previous.linkApproval ||
+      (previous.token && (!previous.baseUrl || previous.token.type !== 'secret_ref' || !uuid.test(previous.token.secretId))) ||
+      previous.companies?.some(c=>c.companyId!==companyId || c.tenant!==tenant || c.mode!=='off') ||
+      (previous.authorizedGroups && !previous.authorizedGroups.includes(tenant))) throw Error()
+  return {baseUrl:origin, enabled:false, dryRun:true, localGrant:choice.reservation ?? crypto.randomUUID(),
     companies:[{companyId,tenant,mode:'off'}],authorizedGroups:[tenant],
     switchKey:{type:'secret_ref',secretId,version:1},switchGateway:'http://127.0.0.1:18642/p/'+profile}
+}
+
+function equivalent(a,b) {
+  return a === b || (!!a && !!b && typeof a==='object' && typeof b==='object' &&
+    Array.isArray(a)===Array.isArray(b) && Object.keys(a).length===Object.keys(b).length &&
+    Object.keys(a).every(k=>Object.hasOwn(b,k) && equivalent(a[k],b[k])))
 }
 
 async function reserve(api,plugin,companyId,choice) {
   const endpoint = `plugins/${encodeURIComponent(plugin)}/config`
   const config = async () => (await api(endpoint+'?companyId='+companyId))?.configJson ?? {}
   const before = await config()
-  const next = pairingConfig(before, companyId, choice, crypto.randomUUID())
+  const name = 'clipspan_'+choice.reservation.replaceAll('-','')
+  if (before.localGrant === choice.reservation) return
+  if (!equivalent(before,choice.previous)) throw Error()
+  const next = pairingConfig(before, companyId, {...choice,authorized:true}, crypto.randomUUID())
   const companies = await api('companies?scope=accessible')
   if (!companies.some(c => c.id === companyId)) throw Error()
   for (const company of companies) {
@@ -27,8 +40,9 @@ async function reserve(api,plugin,companyId,choice) {
           decodeURIComponent(new URL(a.adapterConfig.apiBaseUrl).pathname).replace(/\/+$/, '') === '/p/'+choice.profile)) throw Error()
     }
   }
-  const {id} = await api(`companies/${companyId}/secrets`,{
-    name:'clipspan_'+crypto.randomUUID().replaceAll('-',''),
+  const vault = `companies/${companyId}/secrets`
+  const {id} = (await api(vault)).find(s=>s.name===name) ?? await api(vault,{
+    name,
     value:Array.from(crypto.getRandomValues(new Uint8Array(32)), n=>n.toString(16).padStart(2,'0')).join(''),
   })
   if (!uuid.test(id) || JSON.stringify(await config()) !== JSON.stringify(before)) throw Error()
@@ -71,10 +85,28 @@ export async function startSignIn(api, plugin, companyId, signal, mode) {
     const user = (await api('auth/get-session')).user.id
     if (!user || !(await api('cli-auth/me')).isInstanceAdmin) throw Error()
     if (mode === 'revoke') {
-      const {data} = await api(`plugins/${encodeURIComponent(plugin)}/bridge/action`, {
-        key:'hermes-signin', companyId, params:{companyId, op:'revoke', operator:user, origin:location.origin},
-      })
+      const endpoint = `plugins/${encodeURIComponent(plugin)}`
+      const act = async op => (await api(endpoint+'/bridge/action', {
+        key:'hermes-signin', companyId, params:{companyId, op, operator:user, origin:location.origin},
+      })).data
+      const data = await act('revoke')
       if (!data?.revoked) throw Error()
+      if (data.reservation) {
+        const config = async () => (await api(endpoint+'/config?companyId='+companyId))?.configJson ?? {}
+        const current = await config()
+        const vault = `companies/${companyId}/secrets`
+        const name = 'clipspan_'+data.reservation.replaceAll('-','')
+        const own = (await api(vault)).find(s=>s.name===name)
+        if (own && data.secret && own.id !== data.secret) throw Error()
+        if (own && (await api(`companies/${companyId}/agents`)).some(a=>JSON.stringify(a).includes(own.id))) throw Error()
+        if (current.localGrant === data.reservation) {
+          if (!own || current.switchKey?.secretId !== own.id || current.enabled) throw Error()
+          await api(endpoint+'/config',{companyId,configJson:data.previous})
+        }
+        if (!equivalent(await config(),data.previous)) throw Error()
+        if (own && (!uuid.test(own.id) || !(await api('secrets/'+own.id,undefined,'DELETE')).ok)) throw Error()
+        if (!(await act('clean')).clean) throw Error()
+      }
       return data
     }
     const leaders = (await api(`companies/${companyId}/agents`)).filter(a =>
@@ -102,7 +134,11 @@ export async function startSignIn(api, plugin, companyId, signal, mode) {
       }
       throw Error()
     }
-    if (mode === 'resume') return await connect()
+    if (mode === 'resume') {
+      const choice = await call('resume')
+      if (!choice.renewed) await reserve(api,plugin,companyId,choice)
+      return await connect()
+    }
     async function exchange(state, code, issuer) {
       if ((await api('auth/get-session')).user.id !== user) throw Error()
       signal.throwIfAborted()

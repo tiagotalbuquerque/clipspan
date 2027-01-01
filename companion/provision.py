@@ -7,7 +7,7 @@ import sys
 from hermes_constants import get_hermes_home
 
 
-def provision(name, operation, key):
+def provision(name, operation, group, key):
     os.umask(0o077)
     home = Path(get_hermes_home())
     if home != Path.home()/'.hermes' or home.resolve() != home or home.stat().st_uid != os.getuid():
@@ -16,6 +16,14 @@ def provision(name, operation, key):
         raise ValueError('Perfil inválido')
     if not re.fullmatch('[a-f0-9]{64}', key):
         raise ValueError('Credencial inválida')
+    from hermes_cli import kanban_db as kb
+    from dashboard.consent import boards, check
+    check(kb.kanban_home() == home)
+    if group not in boards(home):
+        check(group == 'org-'+home.parent.name and not kb.board_dir(group).exists()
+              and not kb.board_dir(group).is_symlink())
+        kb.create_board(group, name='Organização')
+    check(group in boards(home))
     profiles = home / 'profiles'
     profiles.mkdir(mode=0o700, exist_ok=True)
     target = profiles / name
@@ -32,7 +40,7 @@ def provision(name, operation, key):
     elif operation != 'existing':
         raise ValueError('Operação inválida')
     if (target.resolve() != target or target.stat().st_uid != os.getuid() or target.stat().st_mode & 0o077
-            or (target / '.clipspan.lock').exists()):
+            or (target / '.clipspan.lock').is_symlink()):
         raise PermissionError('Perfil indisponível')
     soul = target / 'SOUL.md'
     if operation == 'create' and not soul.exists():

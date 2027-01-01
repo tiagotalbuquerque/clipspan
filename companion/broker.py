@@ -11,8 +11,8 @@ import sys
 from urllib.parse import urlencode
 from aiohttp import web, ClientSession, ClientTimeout
 from hermes_constants import get_hermes_home
-from dashboard.consent import Ledger, check
-from runtime import Runtime
+from dashboard.consent import Ledger, boards, check, digest
+from runtime import Runtime, retire
 
 
 def serve(directory):
@@ -40,19 +40,72 @@ def serve(directory):
         for company in list(running):
             await shutdown(company)
 
+    def healthy(runtime):
+        return (runtime.active and runtime.expires > time.time() and runtime.gateway.returncode is None
+                and runtime.pair.returncode is None and runtime.tenant in boards(runtime.home))
+
+    async def ensure(scope, choice, credential):
+        company = scope['company']
+        if company in running:
+            if not jobs[company].done() or healthy(running[company]):
+                check(hmac.compare_digest(running[company].access, credential))
+                return jobs[company]
+            await shutdown(company)
+        runtime = Runtime(root, directory, origins['hermes'], origins.get('model'))
+        runtime.access = credential
+        async def prepare():
+            try:
+                return await runtime.run(scope, choice, credential, choice['expires'])
+            except BaseException:
+                await runtime.close()
+                raise
+        running[company] = runtime
+        jobs[company] = asyncio.create_task(prepare())
+        return jobs[company]
+
     async def relay(request):
         name, tail = request.match_info['profile'], request.match_info['tail']
         if not ((request.method == 'GET' and re.fullmatch('models|runs/[a-zA-Z0-9_-]+(?:/events)?',tail)) or
                 (request.method == 'POST' and re.fullmatch('runs|runs/[a-zA-Z0-9_-]+/stop',tail))):
             raise web.HTTPForbidden()
-        runtime = next((r for r in running.values() if r.active and r.url.endswith('/p/'+name)),None)
-        if (not runtime or not hmac.compare_digest(request.headers.get('Authorization','').encode(),
-                                                   ('Bearer '+runtime.access).encode()) or
-                runtime.expires <= time.time() or runtime.gateway.returncode is not None or
-                runtime.pair.returncode is not None):
+        live = db.recover(name)
+        if not live or not re.fullmatch(r'Bearer [a-f0-9]{64}',request.headers.get('Authorization','')):
             raise web.HTTPForbidden()
+        scope, choice = live
+        company = scope['company']
+        home = root/'organizations'/company/'.hermes'
+        if company in busy or scope['origin'] != origins['board'] or choice['tenant'] not in boards(home):
+            raise web.HTTPForbidden()
+        token = request.headers['Authorization'][7:]
+        if company not in running or jobs[company].done() and not healthy(running[company]):
+            receipt = root/'organizations'/company/'binding.json'
+            if (receipt.resolve() != receipt or not receipt.is_file() or
+                    not hmac.compare_digest(json.loads(receipt.read_text())['fingerprint'],digest(token))):
+                raise web.HTTPForbidden()
+            busy.add(company)
+            try:
+                await ensure(scope,choice,token)
+            finally:
+                busy.discard(company)
+        runtime = running[company]
+        if not hmac.compare_digest(runtime.access,token):
+            raise web.HTTPForbidden()
+        await asyncio.shield(jobs[company])
+        if not healthy(runtime) or db.recover(name) != live:
+            raise web.HTTPForbidden()
+        body = await request.read()
+        if not runtime.active or company in busy or running.get(company) is not runtime:
+            raise web.HTTPForbidden()
+        if tail == 'runs':
+            try:
+                payload = json.loads(body)
+                if not isinstance(payload,dict) or any(key in payload for key in (
+                        'provider','base_url','api_key','profile','toolsets','tools','model_provider','route')):
+                    raise web.HTTPForbidden()
+            except ValueError:
+                raise web.HTTPBadRequest() from None
         async with ClientSession(timeout=ClientTimeout(total=1800), trust_env=False) as client:
-            async with client.request(request.method, runtime.url+'/v1/'+tail, data=await request.read(),
+            async with client.request(request.method, runtime.url+'/v1/'+tail, data=body,
                                       headers={'Authorization':'Bearer '+runtime.upstream,'Content-Type':'application/json'},
                                       allow_redirects=False) as reply:
                 response = web.StreamResponse(status=reply.status, headers={'Content-Type':reply.headers.get('Content-Type','application/json')})
@@ -97,7 +150,7 @@ def serve(directory):
                 job = jobs[company]
                 if not job.done():
                     return web.json_response({'pending': True})
-                check(not job.cancelled() and job.exception() is None and running[company].active)
+                check(not job.cancelled() and job.exception() is None and healthy(running[company]))
                 return web.json_response(job.result())
             if op in ('prepare','revoke'):
                 busy.add(company)
@@ -105,21 +158,11 @@ def serve(directory):
                     if op == 'revoke':
                         db.revoke(data['handle'], scope)
                         await shutdown(company)
+                        retire(root,scope)
                         return web.json_response({'revoked': True})
                     choice = db.resolve(data['handle'], scope)
-                    if company in running:
-                        check(hmac.compare_digest(running[company].access, data['credential']))
-                        return web.json_response({'pending': not jobs[company].done()})
-                    runtime = Runtime(root, directory, origins['hermes'], origins.get('model'))
-                    async def prepare():
-                        try:
-                            return await runtime.run(scope, choice, data['credential'], choice['expires'])
-                        except BaseException:
-                            await runtime.close()
-                            raise
-                    running[company] = runtime
-                    jobs[company] = asyncio.create_task(prepare())
-                    return web.json_response({'pending': True})
+                    job = await ensure(scope, choice, data['credential'])
+                    return web.json_response({'pending': not job.done()})
                 finally:
                     busy.discard(company)
         except (ValueError, TypeError, KeyError, AttributeError, PermissionError):

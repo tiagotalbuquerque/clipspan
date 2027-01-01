@@ -10,7 +10,7 @@ const consentKey = company => ({scopeKind:'company',scopeId:company,namespace:'l
 // membership against the live consent instead of asking the legacy sync socket.
 export async function confirmGroup(ctx, home, cfg, company, tenant, context) {
   const saved = await ctx.state.get(consentKey(company))
-  if (!saved) return false
+  if (!saved?.scope) return false
   const {scope,handle,profile,issuer,secret,grant} = saved
   if (!handle || !secret || !grant || scope.company !== company || scope.operator !== context?.actor?.userId ||
       saved.tenant !== tenant || cfg.localGrant !== grant || cfg.switchKey?.secretId !== secret ||
@@ -40,16 +40,33 @@ export function consentAction(ctx, home, requireOperator) {
     try {
       if (params.operator !== operator) throw Error()
       const key = consentKey(company)
-      const saved = await ctx.state.get(key)
+      const record = await ctx.state.get(key)
+      const saved = record?.scope ? record : null
       const {origin, target, digest, op, state} = params
-      if (op === 'revoke') {
-        if (!saved?.handle || saved.scope.operator !== operator || saved.scope.origin !== origin ||
+      if (op === 'session') {
+        if (!saved || saved.scope.operator !== operator || saved.scope.company !== company ||
+            saved.scope.origin !== origin) return {authenticated:false}
+        if (saved.revoked) return {cleanup:true}
+        const current = await leader(ctx,company)
+        if (current.source !== saved.scope.target) throw Error()
+        const choice = await privateRequest(home,'signin','/resolve',{scope:saved.scope,handle:saved.handle})
+        if (choice.profile !== saved.profile || choice.tenant !== saved.tenant) throw Error()
+        return {authenticated:true,profile:saved.profile,tenant:saved.tenant,linked:current.linked===saved.profile}
+      }
+      if (op === 'revoke' || op === 'clean') {
+        if (!saved || saved.scope.operator !== operator || saved.scope.origin !== origin ||
             saved.scope.company !== company) throw Error()
-        await privateRequest(home,'signin','/revoke',{scope:saved.scope,handle:saved.handle})
+        if (op === 'clean') {
+          if (!saved.revoked || !isDeepStrictEqual((await ctx.config.get(company)) ?? {}, saved.previous)) throw Error()
+          await ctx.state.set(key,{})
+          return {clean:true}
+        }
+        if (saved.handle) await privateRequest(home,'signin','/revoke',{scope:saved.scope,handle:saved.handle})
+        else if (!saved.revoked) throw Error()
         for (const [state, entry] of pending) if (entry.scope.company === company) pending.delete(state)
         const {handle, ...binding} = saved
-        await ctx.state.set(key, binding)
-        return {revoked:true}
+        await ctx.state.set(key, {...binding,revoked:true})
+        return {revoked:true,reservation:saved.reservation,previous:saved.previous,secret:saved.secret}
       }
       if (!/^[0-9a-f]{64}$/.test(digest)) throw Error()
       const scope = {company, operator, origin, target, digest}
@@ -57,8 +74,15 @@ export function consentAction(ctx, home, requireOperator) {
       // A revoked binding can request fresh consent for a new AGENTS.md revision.
       // Never carry a live grant or pending verifier across revisions.
       if (saved && !isDeepStrictEqual(saved.handle ? saved.scope : {...saved.scope,digest}, scope)) throw Error()
-      const cfg = await ctx.config.get(company)
-      if ((await leader(ctx,company)).source !== target || cfg?.enabled) throw Error()
+      const cfg = (await ctx.config.get(company)) ?? {}
+      const current = await leader(ctx,company)
+      if (current.source !== target || cfg?.enabled) throw Error()
+      if (saved?.revoked) throw Error()
+      if (op === 'resume' && saved?.handle) {
+        const choice = await call('resolve',{handle:saved.handle})
+        if (choice.profile!==saved.profile || choice.tenant!==saved.tenant) throw Error()
+        return {...choice,origin:saved.issuer,renewed:!!saved.secret,reservation:saved.reservation,previous:saved.previous}
+      }
       if (saved?.handle && (op === 'prepare' || op === 'status')) {
         const {handle, profile, tenant, issuer} = saved
         const gateway = 'http://127.0.0.1:18642/p/'+profile
@@ -72,7 +96,7 @@ export function consentAction(ctx, home, requireOperator) {
         if (op === 'prepare') {
           const credential = await ctx.secrets.resolve(cfg.switchKey,{companyId:company,configPath:'switchKey'})
           if (!/^[a-f0-9]{64}$/.test(credential)) throw Error()
-          if (saved.grant && saved.grant !== cfg.localGrant) throw Error()
+          if ((saved.grant || saved.reservation) !== cfg.localGrant) throw Error()
           if (!saved.secret) await ctx.state.set(key,{...saved,secret:cfg.switchKey.secretId,grant:cfg.localGrant})
           return await call(op,{handle,credential})
         }
@@ -88,7 +112,7 @@ export function consentAction(ctx, home, requireOperator) {
         const response = await fetch(gateway+'/v1/models',{redirect:'error',signal:AbortSignal.timeout(4000),
           headers:{Authorization:'Bearer '+token}})
         if (!response.ok || !Array.isArray((await response.json()).data)) throw Error()
-        return {paired:true,profile,tenant,providerReady:ready === true}
+        return {paired:true,profile,tenant,providerReady:ready === true,linked:current.gateway===gateway}
       }
       if (op === 'begin') {
         for (const [k,v] of pending) if (v.expiry <= Date.now()) pending.delete(k)
@@ -96,7 +120,7 @@ export function consentAction(ctx, home, requireOperator) {
         const verifier = randomBytes(32).toString('hex')
         const challenge = createHash('sha256').update(verifier).digest('hex')
         const result = await call(op, {challenge,returnPath:params.returnPath})
-        pending.set(result.state, {scope, verifier, issuer:new URL(result.url).origin, expiry:Date.now()+300000})
+        pending.set(result.state, {scope, verifier, cfg, issuer:new URL(result.url).origin, expiry:Date.now()+300000})
         return {state:result.state, url:result.url}
       }
       const entry = pending.get(state)
@@ -104,13 +128,17 @@ export function consentAction(ctx, home, requireOperator) {
       pending.delete(state)
       if (op === 'denied') return {cancelled:true} // Already consumed by Hermes.
       if (op === 'cancel') return await call(op,{state})
-      if (op !== 'exchange') throw Error()
+      if (op !== 'exchange' || !isDeepStrictEqual(entry.cfg,cfg)) throw Error()
       const {handle} = await call(op,{state, verifier:entry.verifier, code:params.code, previous:saved?.handle})
       try {
         const choice = await call('resolve',{handle})
-        await ctx.state.set(key, {scope,handle,issuer:entry.issuer,profile:choice.profile,tenant:choice.tenant,
+        const previous = saved?.previous ?? cfg
+        if (previous.authorizedGroups && !previous.authorizedGroups.includes(choice.tenant) ||
+            previous.companies?.some(c=>c.companyId!==company || c.tenant!==choice.tenant || c.mode!=='off')) throw Error()
+        const reservation = saved?.reservation ?? saved?.grant ?? crypto.randomUUID()
+        await ctx.state.set(key, {scope,handle,issuer:entry.issuer,profile:choice.profile,tenant:choice.tenant,previous,reservation,
           ...(saved?.secret ? {secret:saved.secret,grant:saved.grant} : {})})
-        return {profile:choice.profile, tenant:choice.tenant, create:choice.create,renewed:!!saved?.secret}
+        return {profile:choice.profile, tenant:choice.tenant, create:choice.create,renewed:!!saved?.secret,previous,reservation}
       } catch (error) {
         await call('revoke',{handle})
         throw error

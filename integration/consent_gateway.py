@@ -25,16 +25,26 @@ with tempfile.TemporaryDirectory(dir=root / '.qa-local') as lab:
     provision = root / 'companion/provision.py'
     assert provision.exists(), 'no supported profile provisioning'
     key = secrets.token_hex(32)
-    subprocess.run([sys.executable, str(provision), 'test-ceo', 'create'], env=env, cwd=lab,
+    subprocess.run([sys.executable, str(provision), 'test-ceo', 'create','org-'+home.parent.name], env=env, cwd=lab,
                    input=key.encode(), check=True, timeout=125)
     profile = home / 'profiles/test-ceo'
     assert (profile / 'SOUL.md').is_file() and not (profile/'auth.json').exists()
     assert (profile/'.env').is_file() and not (home / '.env').exists()
     assert not (profile/'.env').stat().st_mode & 0o077
-    duplicate = subprocess.run([sys.executable, str(provision), 'test-ceo', 'create'], env=env, cwd=lab,
+    duplicate = subprocess.run([sys.executable, str(provision), 'test-ceo', 'create','org-'+home.parent.name], env=env, cwd=lab,
                                input=secrets.token_hex(32).encode(), timeout=40, stderr=subprocess.DEVNULL)
     assert duplicate.returncode
     print('PASS isolated creation and collision refusal')
+    existing = home/'profiles/test-existing'
+    existing.mkdir(mode=0o700)
+    (existing/'SOUL.md').write_text('Existing instructions')
+    (existing/'config.yaml').write_text('{}\n')
+    subprocess.run([sys.executable,str(provision),existing.name,'existing','org-'+home.parent.name],
+                   env=env,cwd=lab,input=secrets.token_hex(32).encode(),check=True,timeout=40)
+    assert (existing/'SOUL.md').read_text() == 'Existing instructions'
+    assert (existing/'config.yaml').read_text() == '{}\n'
+    assert not (existing/'auth.json').exists()
+    print('PASS eligible existing profile, instructions and configuration unchanged')
     env.update(API_SERVER_ENABLED='true', API_SERVER_HOST='127.0.0.1', API_SERVER_PORT=str(port),
                API_SERVER_KEY=secrets.token_hex(32))
     cli = [sys.executable, '-m', 'hermes_cli.main']

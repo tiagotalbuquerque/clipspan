@@ -77,9 +77,8 @@ async function prepare(plugin, companyId, profile, creating) {
       history: history.map((r) => [r.id, r.createdByUserId]),
     }
   }
-  const before = await read()
+  let before = await read()
   check(before.history.length)
-  const { settings } = splitSource(before.type, before.config)
   async function exclusive() {
     // Never send another company's roster to the bridge. Fail closed on incomplete access.
     const companies = await api('companies?scope=accessible')
@@ -98,7 +97,8 @@ async function prepare(plugin, companyId, profile, creating) {
     }
   }
   await exclusive()
-  const revision = json([before.revision, before.file, before.history[0]])
+  const revisionOf = a => json([a.revision,a.file,a.history[0]])
+  let revision = revisionOf(before)
   let ticket,
     after,
     stage = 'preview'
@@ -117,7 +117,15 @@ async function prepare(plugin, companyId, profile, creating) {
     check(result.created === profile)
     return result.created
   }
-  const plan = await step('preview', { content: before.content })
+  const recovering = before.type === 'hermes_gateway'
+  const plan = recovering ? await step('recover') : await step('preview', { content: before.content })
+  if (recovering) {
+    after = before
+    stage = 'applied'
+    revision = plan.revision
+    before = {...before,type:plan.sourceType,config:plan.sourceConfig}
+  }
+  const { settings } = splitSource(before.type, before.config)
   ticket = plan.ticket
   check(uuid(ticket))
   function preserved(next, last) {
@@ -167,6 +175,7 @@ async function prepare(plugin, companyId, profile, creating) {
     sourceType: before.type,
     gateway: plan.gateway,
     preview: before.content,
+    applied: recovering,
     expires: plan.expires,
     async cancel() {
       check(stage === 'preview')
@@ -191,7 +200,7 @@ async function prepare(plugin, companyId, profile, creating) {
         )
         stage = 'applied'
         await exclusive()
-        check((await step('finish')).applied)
+        check((await step('finish',{afterRevision:revisionOf(after)})).applied)
         check(json(await read()) === json(after))
         return true
       } catch (error) {

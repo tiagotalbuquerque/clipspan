@@ -61,9 +61,24 @@ test('pairing reserves a distinct vault reference, refuses overwrites and cannot
   for (const previous of [{enabled:true},{switchKey:{}},{token:{}},{companies:[{}]}])
     assert.throws(()=>pairingConfig(previous, company, choice, secretId))
   assert.throws(()=>pairingConfig({},crypto.randomUUID(),choice,secretId))
-  const leadership = {...choice,tenant:'diretoria-'+company}
+  const leadership = {...choice,tenant:'finance',authorized:true}
   assert.deepEqual(pairingConfig({},company,leadership,secretId).authorizedGroups,[leadership.tenant])
   assert.throws(()=>pairingConfig({},company,{...choice,tenant:'foreign-'+company},secretId))
+  assert.throws(()=>pairingConfig({},company,{...choice,tenant:'diretoria-'+company},secretId))
+})
+
+test('an inactive mapping can be suspended only for its own authorized board', async () => {
+  const { pairingConfig } = await import('../src/sign-in.js')
+  const companyId = crypto.randomUUID(), secret = crypto.randomUUID()
+  const prior = {enabled:false, baseUrl:'https://old.example.org', authorizedGroups:['finance'],
+    token:{type:'secret_ref',secretId:crypto.randomUUID(),version:1}, companies:[{companyId,tenant:'finance',mode:'off'}]}
+  const choice = {profile:'test-ceo',tenant:'finance',origin:'https://auth.example.org',authorized:true}
+  const next = pairingConfig(prior,companyId,choice,secret)
+  assert.equal(next.token,undefined)
+  assert.equal(next.enabled,false)
+  assert.notEqual(prior.token.secretId,secret)
+  assert.throws(()=>pairingConfig(prior,companyId,{...choice,tenant:'other'},secret))
+  assert.throws(()=>pairingConfig(prior,crypto.randomUUID(),choice,secret))
 })
 
 test('return requires the same popup, issuer, request and a single code or denial', async () => {

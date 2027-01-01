@@ -25,19 +25,29 @@ def proof(state, identity):
 
 def groups(scope, identity):
     company = scope['company']
-    receipt = root / 'organizations' / company / 'binding.json'
+    base = root / 'organizations' / company
+    if not consent.authorized_owner(base,identity):
+        return {}
+    receipt = base / 'binding.json'
+    home = base / '.hermes'
+    available = consent.boards(home)
     if receipt.exists():
         binding = json.loads(receipt.read_text())
         if not consent.same_destination(binding['scope'], scope) or binding['identity'] != identity:
             return {}
-        return {binding['tenant']: 'Grupo vinculado'}
-    # New namespaces are scoped to the selected company. Never enumerate board-wide labels.
-    return {'org-'+company: 'Organização', 'diretoria-'+company: 'Diretoria'}
+        return {k:v for k,v in available.items() if k == binding['tenant']}
+    slug = 'org-'+company
+    folder = home/'kanban/boards'/slug
+    if not folder.exists() and not folder.is_symlink():
+        available[slug] = 'Criar quadro exclusivo'
+    return available
 
 
 def eligible(scope, identity):
     base = root / 'organizations' / scope['company']
     profiles = base / '.hermes' / 'profiles'
+    if not consent.authorized_owner(base,identity):
+        return []
     if not profiles.is_dir() or profiles.resolve() != profiles:
         return []
     receipt = base / 'binding.json'
@@ -51,6 +61,9 @@ def eligible(scope, identity):
                   if re.fullmatch('[a-z][a-z0-9_-]{0,62}', p.name)
                   and p.name not in ('default', 'hermes', 'new')
                   and not p.is_symlink() and p.is_dir() and not p.stat().st_mode & 0o077
+                  and not (root.parent/'profiles'/p.name).exists() and not (root.parent/'profiles'/p.name).is_symlink()
+                  and not (p/'auth.json').exists() and not (p/'auth.json').is_symlink()
+                  and not (p/'.env').is_symlink() and not (p/'config.yaml').is_symlink()
                   and (p / 'SOUL.md').is_file() and not (p / 'SOUL.md').is_symlink()
                   and (p.name == managed if managed else not (p / '.env').exists()))
 headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin',
@@ -82,14 +95,14 @@ async def show(request: Request, state: str):
         ('digest', 'Resumo SHA-256 de AGENTS.md')])
     options = ''.join(f'<option>{name}</option>' for name in eligible(scope, identity))
     tenants = groups(scope, identity)
-    group_options = ''.join(f'<option value="{html.escape(key)}">{label} · {html.escape(key)}</option>'
+    group_options = ''.join(f'<option value="{html.escape(key)}">{html.escape(label)} · {html.escape(key)}</option>'
                             for key,label in tenants.items())
-    if len(tenants) > 1:
+    if tenants and not (root/'organizations'/scope['company']/'binding.json').exists():
         group_options = '<option value="">Escolha o grupo a reservar</option>' + group_options
         options += '<option value=new>Criar perfil isolado</option>'
     model = json.loads((root / 'origins.json').read_text()).get('model')
     notice = ('Modelo local: ' + html.escape(model['default']) + '. Ao criar, o Hermes configura este modelo. '
-              'Autoriza testar a resposta com uma frase fixa, sem dados da empresa.' if model else
+              'Autoriza testar a resposta com uma frase fixa, sem enviar cartões.' if model else
               'Sem modelo local autorizado. É possível parear, mas não migrar.')
     return HTMLResponse('<meta charset=utf-8><title>Clipspan</title><h1>Conectar ao Hermes</h1>'
                         f'<dl>{fields}</dl><p>Cartões desligados. A migração exige revisão separada.</p>'

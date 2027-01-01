@@ -11,7 +11,7 @@ import socket
 import sys
 import time
 from aiohttp import ClientSession, ClientTimeout, ClientError
-from dashboard.consent import check, same_destination
+from dashboard.consent import authorized_owner, boards, check, same_destination
 
 here = Path(__file__).resolve().parent
 
@@ -42,6 +42,39 @@ async def stop(proc):
         pass
 
 
+def private_file(path):
+    check(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1
+          and path.stat().st_uid == os.getuid() and not path.stat().st_mode & 0o077)
+    return path.read_text()
+
+
+def owns_env(path, key):
+    lines = [s.strip() for s in private_file(path).splitlines() if s.strip() and not s.lstrip().startswith('#')]
+    return lines in (['API_SERVER_KEY='+key], ['API_SERVER_KEY="'+key+'"'], ["API_SERVER_KEY='"+key+"'"])
+
+
+def retire(root, scope):
+    base = root/'organizations'/scope['company']
+    receipt = base/'binding.json'
+    if not receipt.exists():
+        receipt = base/'preparing.json'
+    if not receipt.exists():
+        return
+    binding = json.loads(private_file(receipt))
+    check(same_destination(binding['scope'],scope))
+    route = base/'route.key'
+    profile = base/'.hermes/profiles'/binding['profile']
+    env = profile/'.env'
+    if route.exists():
+        key = private_file(route)
+        if env.exists():
+            check(owns_env(env,key))
+            env.unlink()
+        route.unlink()
+    check(not env.exists())
+    receipt.unlink()
+
+
 class Runtime:
     def __init__(self, root, sockets, origin, model=None):
         self.model = model
@@ -52,35 +85,57 @@ class Runtime:
     async def run(self, scope, choice, credential, expires):
         check(re.fullmatch('[a-f0-9]{64}', credential))
         self.access = credential
+        self.tenant = choice['tenant']
         self.expires = expires
         company, name = scope['company'], choice['profile']
         base = self.root / 'organizations' / company
-        home = base / '.hermes'
+        check(authorized_owner(base,choice['identity']))
+        self.home = home = base / '.hermes'
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        check(home.resolve() == home and not (home / 'auth.json').exists())
+        check(home.resolve() == home and all(not (home/p).exists() and not (home/p).is_symlink()
+                                            for p in ('auth.json','.env')))
         profile = home / 'profiles' / name
+        external = self.root.parent/'profiles'/name
+        check(not external.exists() and not external.is_symlink())
+        if not (base/'owner.json').exists():
+            with (base/'owner.json').open('x') as file:
+                json.dump({'identity':choice['identity']},file)
+        check(profile.resolve() == profile and not (profile/'auth.json').exists()
+              and not (profile/'auth.json').is_symlink() and not (profile/'config.yaml').is_symlink())
         env = {k:os.environ[k] for k in ('PATH','UV_CACHE_DIR','HERMES_RUNTIME_DIR','PYTHONPATH') if k in os.environ}
         env.update(HOME=str(base), HERMES_HOME=str(home), TMPDIR=str(base),
+                   HERMES_KANBAN_HOME=str(home), HERMES_KANBAN_BOARD=self.tenant,
                    HERMES_KANBAN_DISPATCH_IN_GATEWAY='0', PYTHONDONTWRITEBYTECODE='1')
         receipt = base / 'binding.json'
         binding = dict(scope=scope, profile=name, identity=choice['identity'], tenant=choice['tenant'],
                        fingerprint=hashlib.sha256(credential.encode()).hexdigest())
         if receipt.exists():
             check(not receipt.is_symlink())
-            original = json.loads(receipt.read_text())
+            original = json.loads(private_file(receipt))
             check(same_destination(original['scope'], scope) and dict(original, scope=scope) == binding)
-            credential = (base / 'route.key').read_text()
+            credential = private_file(base / 'route.key')
         else:
-            check(not profile.is_symlink() and profile.is_dir() != choice['create'])
-            credential = secrets.token_hex(32)
-            with (base / 'route.key').open('x') as file:
-                file.write(credential)
-            mode = 'create' if choice['create'] else 'existing'
-            child = await spawn(env, here/'provision.py', name, mode, stdin=credential)
-            try:
-                check(await asyncio.wait_for(child.wait(),125) == 0)
-            finally:
-                await stop(child)
+            pending = base/'preparing.json'
+            if pending.exists():
+                check(json.loads(private_file(pending)) == binding)
+            else:
+                check(profile.is_dir() != choice['create'] and not (profile/'.env').exists()
+                      and not (base/'route.key').exists())
+                with pending.open('x') as file:
+                    json.dump(binding,file)
+            route = base/'route.key'
+            if not route.exists():
+                with route.open('x') as file:
+                    file.write(secrets.token_hex(32))
+            credential = private_file(route)
+            if not (profile/'.env').exists():
+                mode = 'create' if choice['create'] else 'existing'
+                child = await spawn(env, here/'provision.py', name, mode, self.tenant, stdin=credential)
+                try:
+                    check(await asyncio.wait_for(child.wait(),125) == 0)
+                finally:
+                    await stop(child)
+            check(owns_env(profile/'.env',credential))
             if choice['create'] and self.model:
                 for field, value in self.model.items():
                     child = await spawn(dict(env,HERMES_HOME=str(profile)), '-m','hermes_cli.main',
@@ -94,9 +149,9 @@ class Runtime:
                 check(await asyncio.wait_for(child.wait(),30) == 0)
             finally:
                 await stop(child)
-            with receipt.open('x') as out:
-                json.dump(binding, out)
-        check(profile.resolve() == profile and profile.is_dir())
+            pending.rename(receipt)
+        check(owns_env(profile/'.env',credential))
+        check(profile.resolve() == profile and profile.is_dir() and self.tenant in boards(home))
         with socket.socket() as s:
             s.bind(('127.0.0.1',0))
             port = s.getsockname()[1]
