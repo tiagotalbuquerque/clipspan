@@ -1,5 +1,7 @@
 # Migrar e reverter o mesmo CEO — 0.3.0-rc.5
 
+> Procedimento legado da RC5. Para o candidato com **Entrar no Hermes** use [o ensaio de consentimento](sign-in-lab.md). Não prepare chaves, gateway ou pareamento manualmente nesse fluxo.
+
 **Novo perfil, somente em laboratório.** Como alternativa ao perfil existente do passo 3, reserve apenas nome, porta e segredo próprios. Após o passo 4, em HOME descartável com `HERMES_HOME=$HOME/.hermes` e diretório `profiles` pré-existente, execute `python companion/create.py EMPRESA_UUID GRUPO CEO_UUID ORIGEM_DO_PAINEL ROTA_DO_GATEWAY ID_DO_OPERADOR SHA256 --approve` (mesmos valores do passo 5). Não forneça chave ao criador. Abra a empresa, escolha **Criar perfil para migração**, confira o nome e marque o consentimento. **Cancelar criação** não grava nada. A autorização local vale cinco minutos e uma tentativa. **Criar e selecionar** cria um diretório privado com config vazia e SOUL.md, sem copiar chaves. Em caso de falha confira o disco antes de repetir. Inicie o gateway exclusivo do novo perfil e faça o passo 5 antes de revisar. A reversão do CEO mantém o perfil e o backup. Após conferir o retorno, encerre os serviços e descarte somente o laboratório. Não há reversão homologada do plugin em produção.
 
 Na origem Codex, `fastMode` deve ser booleano e `paperclipSkillSync` só pode conter `desiredSkills`, uma lista de identificadores de habilidades. A sessão guarda uma cópia para restaurar na ordem original. O gateway não recebe essas opções.

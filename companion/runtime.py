@@ -43,7 +43,8 @@ async def stop(proc):
 
 
 class Runtime:
-    def __init__(self, root, sockets, origin):
+    def __init__(self, root, sockets, origin, model=None):
+        self.model = model
         self.root, self.sockets, self.origin = root, sockets, origin
         self.gateway = self.pair = self.timer = None
         self.active = False
@@ -62,7 +63,7 @@ class Runtime:
         env.update(HOME=str(base), HERMES_HOME=str(home), TMPDIR=str(base),
                    HERMES_KANBAN_DISPATCH_IN_GATEWAY='0', PYTHONDONTWRITEBYTECODE='1')
         receipt = base / 'binding.json'
-        binding = dict(scope=scope, profile=name, identity=choice['identity'],
+        binding = dict(scope=scope, profile=name, identity=choice['identity'], tenant=choice['tenant'],
                        fingerprint=hashlib.sha256(credential.encode()).hexdigest())
         if receipt.exists():
             check(not receipt.is_symlink() and json.loads(receipt.read_text()) == binding)
@@ -78,6 +79,14 @@ class Runtime:
                 check(await asyncio.wait_for(child.wait(),125) == 0)
             finally:
                 await stop(child)
+            if choice['create'] and self.model:
+                for field, value in self.model.items():
+                    child = await spawn(dict(env,HERMES_HOME=str(profile)), '-m','hermes_cli.main',
+                                        'config','set','model.'+field,value)
+                    try:
+                        check(await asyncio.wait_for(child.wait(),30) == 0)
+                    finally:
+                        await stop(child)
             child = await spawn(env, '-m','hermes_cli.main','config','set','gateway.multiplex_profiles','true')
             try:
                 check(await asyncio.wait_for(child.wait(),30) == 0)
@@ -108,7 +117,8 @@ class Runtime:
                 raise TimeoutError('Gateway indisponível')
         self.path = self.sockets / company
         self.upstream = credential
-        self.pair = await spawn(dict(env,HERMES_HOME=str(profile),API_SERVER_KEY=credential,CLIPSPAN_PROOF_KEY=self.access),
+        self.pair = await spawn(dict(env,HERMES_HOME=str(profile),API_SERVER_KEY=credential,CLIPSPAN_PROOF_KEY=self.access,
+                                     CLIPSPAN_LOCAL_MODEL=json.dumps(self.model)),
                                 here/'pair.py',company,choice['tenant'],scope['target'],self.origin,self.url,
                                 '--transport',self.sockets,'--switch-user',scope['operator'],
                                 '--agents-sha256',scope['digest'],'--approve',output=True)

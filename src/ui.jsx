@@ -158,9 +158,11 @@ function DashboardLogin({ companyId, plugin }) {
     report(mode === 'revoke' ? 'Revogando…' : 'Confirme a empresa e o perfil no Hermes.')
     try {
       const result = await startSignIn(api, plugin, companyId, controller.signal, mode)
-      select(result.paired ? result.profile : null)
+      select(result.paired && result.providerReady ? result.profile : null)
       report(result.revoked ? 'Consentimento revogado.' :
-        `Perfil ${result.profile} confirmado no grupo ${result.tenant}. Revise a migração separadamente.`)
+        `Perfil ${result.profile} confirmado no grupo ${result.tenant}. ` + (result.providerReady
+          ? 'Revise a migração separadamente.'
+          : 'Provedor indisponível. Migração bloqueada. Reconecte quando o modelo local responder.'))
     } catch {
       report(controller.signal.aborted ? 'Cancelado.' : 'Autorização não confirmada. Confira a sessão, a janela do Hermes e a conexão do servidor.')
     } finally {
@@ -259,7 +261,7 @@ function Organization({ org, plugin }) {
     form.secret === (form.saved.token?.secretId ?? '') &&
     form.baseUrl === form.saved.baseUrl
   React.useEffect(() => {
-    if (!connected || services?.groups !== true) {
+    if (!connected || services?.groups !== true || services?.signIn) {
       report({ names: [], state: 'idle' })
       return
     }
@@ -286,6 +288,10 @@ function Organization({ org, plugin }) {
   }, [connected, id, plugin, refresh, services])
   if (!form) return <p role="status">{message}</p>
   const { saved, baseUrl, secret, tenant, mode, ack, preview } = form
+  if (services?.signIn && !saved.enabled) return <section style={section}>
+    <strong>2. Conectar {org.name} ao Hermes</strong>
+    <DashboardLogin key={id} companyId={id} plugin={plugin} />
+  </section>
   const route = saved.companies?.find((c) => c.companyId === id)
   const offer = services?.offer
   const canPair =

@@ -110,7 +110,7 @@ def serve(directory):
                     if company in running:
                         check(hmac.compare_digest(running[company].access, data['credential']))
                         return web.json_response({'pending': not jobs[company].done()})
-                    runtime = Runtime(root, directory, origins['hermes'])
+                    runtime = Runtime(root, directory, origins['hermes'], origins.get('model'))
                     async def prepare():
                         try:
                             return await runtime.run(scope, choice, data['credential'], choice['expires'])

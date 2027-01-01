@@ -14,6 +14,9 @@ test('pairing reserves a distinct vault reference, refuses overwrites and cannot
   for (const previous of [{enabled:true},{switchKey:{}},{token:{}},{companies:[{}]}])
     assert.throws(()=>pairingConfig(previous, company, choice, secretId))
   assert.throws(()=>pairingConfig({},crypto.randomUUID(),choice,secretId))
+  const leadership = {...choice,tenant:'diretoria-'+company}
+  assert.deepEqual(pairingConfig({},company,leadership,secretId).authorizedGroups,[leadership.tenant])
+  assert.throws(()=>pairingConfig({},company,{...choice,tenant:'foreign-'+company},secretId))
 })
 
 test('return requires the same popup, issuer, request and a single code or denial', async () => {

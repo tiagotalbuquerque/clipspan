@@ -4,6 +4,7 @@ import asyncio
 import fcntl
 import hashlib
 import hmac
+import json
 import stat
 import os
 from pathlib import Path
@@ -16,6 +17,33 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from hermes_cli.profiles import profile_matches_home
 from hermes_constants import get_hermes_home
 from hermes_state import SessionDB
+
+
+async def provider_ready():
+    try:
+        expected = json.loads(os.environ['CLIPSPAN_LOCAL_MODEL'])
+        if not expected or not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{3,4}/v1',expected['base_url']):
+            return False
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        model = load_config_readonly()['model']
+        if any(model.get(k) != v for k,v in expected.items()):
+            return False
+        resolved = resolve_runtime_provider(requested=model['provider'],target_model=model['default'])
+        if resolved.get('base_url','').rstrip('/') != expected['base_url']:
+            return False
+        # Separate client: never forward the gateway bearer to inference.
+        async with ClientSession(timeout=ClientTimeout(total=3),trust_env=False) as probe:
+            payload = dict(model=model['default'],max_tokens=4,temperature=0,stream=False,
+                           messages=[dict(role='user',content='Hello')])
+            async with probe.post(expected['base_url']+'/chat/completions',json=payload,allow_redirects=False) as r:
+                if r.status != 200:
+                    return False
+                result = await r.json()
+                text = result['choices'][0]['message']['content']
+                return result['model'] == model['default'] and isinstance(text,str) and bool(text.strip())
+    except Exception:
+        return False
 
 
 async def serve(args):
@@ -78,6 +106,11 @@ async def serve(args):
             return web.json_response({'lease': lease})
 
         app = web.Application(client_max_size=128000)
+        if args.transport and 'CLIPSPAN_PROOF_KEY' in os.environ:
+            async def provider(request):
+                await check(request)
+                return web.json_response(dict(lease=lease,ready=await provider_ready()))
+            app.router.add_post('/provider',provider)
         if args.switch_user:
             if not re.fullmatch('[0-9a-f]{64}', args.agents_sha256 or ''):
                 raise ValueError('Confira o SHA256 de AGENTS.md.')
@@ -129,6 +162,9 @@ async def serve(args):
                             or time.monotonic() >= deadline):
                         raise web.HTTPForbidden()
                     op = body['op']
+                    if (op == 'reserve' and args.transport and 'CLIPSPAN_PROOF_KEY' in os.environ
+                            and not await provider_ready()):
+                        raise web.HTTPConflict()
                     ticket = str(UUID(body['ticket']))
                     backup = path.parent / ('.clipspan-' + ticket + '.bak')
                     if op in ('restore', 'apply', 'verify') and read(backup) != body['before']:

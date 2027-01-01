@@ -3,7 +3,7 @@ import { dashboardAddress } from './dashboard.js'
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 export function pairingConfig(previous,companyId,choice,secretId) {
   const {profile,tenant,origin} = choice
-  if (!uuid.test(companyId) || !uuid.test(secretId) || tenant !== 'org-'+companyId ||
+  if (!uuid.test(companyId) || !uuid.test(secretId) || !['org-'+companyId,'diretoria-'+companyId].includes(tenant) ||
       !/^[a-z][a-z0-9_-]{0,62}$/.test(profile) || ['default','hermes'].includes(profile) ||
       !origin || dashboardAddress(origin).origin !== origin || previous.enabled || previous.switchKey ||
       previous.switchGateway || previous.token || previous.localGrant || previous.linkApproval ||
@@ -15,7 +15,7 @@ export function pairingConfig(previous,companyId,choice,secretId) {
 
 async function reserve(api,plugin,companyId,choice) {
   const endpoint = `plugins/${encodeURIComponent(plugin)}/config`
-  const config = async () => (await api(endpoint+'?companyId='+companyId)).configJson ?? {}
+  const config = async () => (await api(endpoint+'?companyId='+companyId))?.configJson ?? {}
   const before = await config()
   const next = pairingConfig(before, companyId, choice, crypto.randomUUID())
   const companies = await api('companies?scope=accessible')
@@ -103,7 +103,9 @@ export async function startSignIn(api, plugin, companyId, signal, mode) {
         else reject(Error('Conexão cancelada ou expirada.'))
       }
       function receive(event) {
-        if (acceptsReturn(event, popup, issuer, state)) finish(event.data.code)
+        if (!acceptsReturn(event, popup, issuer, state)) return
+        if (event.data.code === null) cancel = () => call('denied', {state}).catch(() => {})
+        finish(event.data.code)
       }
       const abort = () => finish(null)
       const timer = setTimeout(abort, 300000)
@@ -114,8 +116,8 @@ export async function startSignIn(api, plugin, companyId, signal, mode) {
     })
     if ((await api('auth/get-session')).user.id !== user) throw Error()
     signal.throwIfAborted()
-    const result = await call('exchange', {code,state})
     cancel = null
+    const result = await call('exchange', {code,state})
     if (!result.renewed) await reserve(api, plugin, companyId, {...result,origin:issuer})
     return await connect()
   } finally {

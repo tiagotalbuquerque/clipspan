@@ -3,7 +3,7 @@ import { paperclip } from './paperclip.js'
 import { registerLeadership } from './leadership.js'
 import { localAuthority } from './local-authority.js'
 import { switchAgent } from './switch-agent.js'
-import { consentAction } from './consent-action.js'
+import { consentAction, confirmGroup } from './consent-action.js'
 import { dashboardAddress } from './dashboard.js'
 import { groupClient, groupOffer, pluginHome } from './group.js'
 
@@ -106,6 +106,8 @@ export function makePlugin(deps) {
             ? await groupOffer(home, context.companyId).catch(() => null)
             : null
         return {
+          ...((!cfg?.baseUrl || cfg?.switchGateway?.startsWith('http://127.0.0.1:18642/p/')) &&
+            await local.available('signin') ? {signIn:true} : {}),
           ...(offer &&
           !deps?.authorizedGroups &&
           (cfg?.authorizedGroups === undefined ||
@@ -128,7 +130,8 @@ export function makePlugin(deps) {
           try {
             const name = cfg.authorizedGroups[0]
             if (deps?.authorizedGroups) throw Error()
-            await groupClient(home, companyId, cfg, name).exists()
+            if (!(await confirmGroup(ctx, home, cfg, companyId, name, context)))
+              await groupClient(home, companyId, cfg, name).exists()
             return { tenants: exclusive(cfg, companyId, [name]) }
           } catch {
             throw Error('Hermes connection unavailable')
@@ -188,7 +191,8 @@ export function makePlugin(deps) {
           if (!exclusive(cfg, companyId, [tenant]).length) throw Error()
           if (cfg.localGrant !== undefined) {
             if (deps?.authorizedGroups) throw Error()
-            await groupClient(home, companyId, cfg, tenant).exists()
+            if (!(await confirmGroup(ctx, home, cfg, companyId, tenant, options.context)))
+              await groupClient(home, companyId, cfg, tenant).exists()
           }
           if (deps?.authorizedGroups) {
             const names = await deps.authorizedGroups({

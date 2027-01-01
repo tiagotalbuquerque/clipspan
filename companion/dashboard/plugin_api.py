@@ -23,6 +23,18 @@ def proof(state, identity):
     return hmac.digest(csrf_key, (identity + ':' + state).encode(), 'sha256').hex()
 
 
+def groups(scope, identity):
+    company = scope['company']
+    receipt = root / 'organizations' / company / 'binding.json'
+    if receipt.exists():
+        binding = json.loads(receipt.read_text())
+        if binding['scope'] != scope or binding['identity'] != identity:
+            return {}
+        return {binding['tenant']: 'Grupo vinculado'}
+    # New namespaces are scoped to the selected company. Never enumerate board-wide labels.
+    return {'org-'+company: 'Organização', 'diretoria-'+company: 'Diretoria'}
+
+
 def eligible(scope, identity):
     base = root / 'organizations' / scope['company']
     profiles = base / '.hermes' / 'profiles'
@@ -41,7 +53,7 @@ def eligible(scope, identity):
                   and not p.is_symlink() and p.is_dir() and not p.stat().st_mode & 0o077
                   and (p / 'SOUL.md').is_file() and not (p / 'SOUL.md').is_symlink()
                   and (p.name == managed if managed else not (p / '.env').exists()))
-headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin',
            'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"}
 
 
@@ -69,16 +81,26 @@ async def show(request: Request, state: str):
         ('origin', 'Painel'), ('operator', 'Operador'), ('company', 'Empresa'), ('target', 'CEO'),
         ('digest', 'Resumo SHA-256 de AGENTS.md')])
     options = ''.join(f'<option>{name}</option>' for name in eligible(scope, identity))
+    tenants = groups(scope, identity)
+    group_options = ''.join(f'<option value="{html.escape(key)}">{label} · {html.escape(key)}</option>'
+                            for key,label in tenants.items())
+    if len(tenants) > 1:
+        group_options = '<option value="">Escolha o grupo a reservar</option>' + group_options
+        options += '<option value=new>Criar perfil isolado</option>'
+    model = json.loads((root / 'origins.json').read_text()).get('model')
+    notice = ('Modelo local: ' + html.escape(model['default']) + '. Ao criar, o Hermes configura este modelo. '
+              'Autoriza testar a resposta com uma frase fixa, sem dados da empresa.' if model else
+              'Sem modelo local autorizado. É possível parear, mas não migrar.')
     return HTMLResponse('<meta charset=utf-8><title>Clipspan</title><h1>Conectar ao Hermes</h1>'
                         f'<dl>{fields}</dl><p>Cartões desligados. A migração exige revisão separada.</p>'
                         '<form method=post><button name=decision value=deny>Negar</button></form>'
                         '<form method=post>'
                         f'<input type=hidden name=csrf value="{proof(state, identity)}">'
-                        f'<label>Grupo exclusivo <select name=tenant><option>org-{scope["company"]}</option></select></label>'
+                        f'<label>Grupo exclusivo <select name=tenant required>{group_options}</select></label>'
                         '<label>Perfil <select name=profile required><option value="">Selecione</option>'
-                        f'{options}<option value=new>Criar perfil isolado</option></select></label>'
+                        f'{options}</select></label>'
                         '<label>Nome se novo <input name=name maxlength=63></label>'
-                        '<p>Autoriza preparar apenas a rota e o pareamento deste CEO por uma hora. '
+                        f'<p>{notice}</p><p>Autoriza preparar apenas a rota e o pareamento deste CEO por uma hora. '
                         'Não autoriza sincronização nem alteração das instruções.</p>'
                         '<button name=decision value=allow>Autorizar pareamento</button></form>', headers=headers)
 
@@ -97,7 +119,7 @@ async def decide(request: Request, state: str):
         consent.check(all(len(values) == 1 for values in params.values()))
         form = {key: values[0] for key, values in params.items()}
         consent.check(form['decision'] == 'allow' and hmac.compare_digest(form['csrf'], proof(state, identity)))
-        consent.check(form['tenant'] == 'org-' + scope['company'])
+        consent.check(form['tenant'] in groups(scope, identity))
         create = form['profile'] == 'new'
         name = form['name'] if create else form['profile']
         consent.check(re.fullmatch('[a-z][a-z0-9_-]{0,62}', name) and name != 'new')

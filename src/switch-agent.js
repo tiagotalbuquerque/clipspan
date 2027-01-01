@@ -195,6 +195,9 @@ export function switchAgent(ctx, home) {
     const mark = async (pending) =>
       ctx.state.set(stateKey, { verified: false, pending, attempt: ticket, profile, base })
     if (op === 'approve') {
+      if (new URL(gateway).origin === 'http://127.0.0.1:18642') {
+        check((await pairedRequest(home,scope,'/provider',scope)).ready === true)
+      }
       check(
         p.confirm === true &&
           plan.stage === 'preview' &&
