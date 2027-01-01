@@ -38,6 +38,12 @@ def canonical(scope):
     return json.dumps(scope, sort_keys=True, separators=(',', ':'))
 
 
+def same_destination(original, current):
+    # A binding identifies a destination, not an authorization. Only a fresh
+    # consent may approve a different instructions revision for that destination.
+    return dict(original, digest=current['digest']) == current
+
+
 class Ledger:
     def __init__(self, path, clock=time.time):
         self.path, self.clock = path, clock
@@ -48,6 +54,8 @@ class Ledger:
             db.execute('''CREATE TABLE IF NOT EXISTS grants(
                 handle TEXT PRIMARY KEY, scope TEXT NOT NULL, choice TEXT NOT NULL,
                 company TEXT UNIQUE, profile TEXT UNIQUE, tenant TEXT UNIQUE, expires REAL NOT NULL)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS revoked(
+                company TEXT PRIMARY KEY, handle TEXT NOT NULL, scope TEXT NOT NULL)''')
 
     @contextmanager
     def transaction(self):
@@ -60,15 +68,26 @@ class Ledger:
         finally:
             db.close()
 
-    def begin(self, scope, challenge):
+    def begin(self, scope, challenge, path=None):
         check(re.fullmatch('[a-f0-9]{64}', challenge))
+        if path is not None:
+            check(isinstance(path, str) and len(path) <= 512 and
+                  re.fullmatch(r'/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*', path))
         state = secrets.token_urlsafe(32)
         with self.transaction() as db:
             db.execute('DELETE FROM requests WHERE expires <= ?', (self.clock(),))
             check(db.execute('SELECT count(*) FROM requests').fetchone()[0] < 128)
-            db.execute('INSERT INTO requests VALUES(?,?,?,?,NULL,NULL)',
-                       (digest(state), canonical(scope), challenge, self.clock() + 300))
+            # Before decision, choice is unused. The decision replaces this path atomically.
+            db.execute('INSERT INTO requests VALUES(?,?,?,?,NULL,?)',
+                       (digest(state), canonical(scope), challenge, self.clock() + 300, path))
         return state
+
+    def return_path(self, state):
+        with self.transaction() as db:
+            row = db.execute('SELECT choice FROM requests WHERE state=? AND expires>? AND code IS NULL',
+                             (digest(state), self.clock())).fetchone()
+            check(row)
+            return row['choice']
 
     def inspect(self, state):
         with self.transaction() as db:
@@ -111,6 +130,7 @@ class Ledger:
                 check(old and not choice['create'])
                 original = json.loads(old['choice'])
                 check(all(original[k] == choice[k] for k in ('identity', 'tenant', 'profile')))
+            db.execute('DELETE FROM revoked WHERE company=?', (scope['company'],))
             check(db.execute('INSERT OR IGNORE INTO grants VALUES(?,?,?,?,?,?,?)',
                              (digest(handle), row['scope'], row['choice'], scope['company'],
                               choice['profile'], choice['tenant'], self.clock()+3600)).rowcount)
@@ -125,5 +145,10 @@ class Ledger:
 
     def revoke(self, handle, scope):
         with self.transaction() as db:
-            check(db.execute('DELETE FROM grants WHERE handle=? AND scope=?',
-                             (digest(handle), canonical(scope))).rowcount)
+            key = (scope['company'], digest(handle), canonical(scope))
+            if db.execute('DELETE FROM grants WHERE company=? AND handle=? AND scope=?', key).rowcount:
+                db.execute('INSERT INTO revoked VALUES(?,?,?)', key)
+                db.execute('DELETE FROM requests WHERE scope=?', (key[2],))
+            else:
+                # The worker may have missed a successful response. Never stop a newer grant.
+                check(db.execute('SELECT 1 FROM revoked WHERE company=? AND handle=? AND scope=?', key).fetchone())

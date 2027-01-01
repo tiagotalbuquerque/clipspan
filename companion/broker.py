@@ -73,7 +73,7 @@ def serve(directory):
             company = scope['company']
             check(company not in busy)
             if op == 'begin':
-                state = db.begin(scope, data['challenge'])
+                state = db.begin(scope, data['challenge'], data.get('returnPath'))
                 return web.json_response(dict(state=state, url=origins['hermes'] + '/login?' +
                                               urlencode({'next': '/?clipspan=' + state})))
             if op == 'cancel':

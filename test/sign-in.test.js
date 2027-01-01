@@ -1,6 +1,53 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+test('blocked popup returns to the same panel once, without persisting the code', async t => {
+  const {startSignIn, takeReturn} = await import('../src/sign-in.js')
+  const company = crypto.randomUUID(), id = crypto.randomUUID(), state = 'a'.repeat(43), code = 'b'.repeat(32)
+  const url = 'https://auth.example.org/login?next=' + encodeURIComponent('/?clipspan='+state)
+  const storage = new Map(), ops = []
+  let next, user = 'alice'
+  const location = {origin:'https://board.example.org',pathname:'/abc/plugins/clipspan',search:'',hash:'',assign:v=>next=v}
+  globalThis.window = {open:()=>null, sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)},
+    history:{replaceState:(_,__,v)=>{assert.equal(v,location.pathname);location.hash=''}}}
+  globalThis.location = location
+  t.after(()=>{delete globalThis.window; delete globalThis.location})
+  async function api(path,body) {
+    if(path==='auth/get-session') return {user:{id:user}}
+    if(path==='cli-auth/me') return {isInstanceAdmin:true}
+    if(path.endsWith('/agents')) return [{companyId:company,id,role:'ceo'}]
+    if(path.includes('AGENTS.md')) return {isEntryFile:true,content:'test'}
+    ops.push(body.params)
+    return {data:{begin:{url,state},denied:{cancelled:true},exchange:{renewed:true},prepare:{},status:{paired:true}}[body.params.op]}
+  }
+  const run = mode=>startSignIn(api,'plugin',company,new AbortController().signal,mode)
+  assert.ok((await run('begin')).redirecting)
+  assert.equal(next,url)
+  assert.equal(ops[0].returnPath,location.pathname)
+  const back = (s=state,c=code)=>{location.hash=`#clipspan=${s}.${c}`;return takeReturn()}
+  assert.ok(!back('d'.repeat(43)))
+  assert.ok(!back(state,'invalid'))
+  const result = back()
+  assert.equal(location.hash,'')
+  assert.equal(storage.size,0)
+  assert.ok(!back())
+  user='bob'
+  await assert.rejects(run(result))
+  assert.equal(ops.length,1)
+  user='alice'
+  assert.ok((await run(result)).paired)
+  assert.deepEqual(ops.map(x=>x.op),['begin','exchange','prepare','status'])
+  assert.equal(ops[1].code,code)
+  window.open=()=>assert.fail('explicit tab should not open a popup')
+  await run('tab')
+  location.pathname='/other'
+  assert.ok(!back())
+  location.pathname='/abc/plugins/clipspan'
+  assert.ok((await run(back(state,'denied'))).denied)
+  assert.equal(ops.at(-1).op,'denied')
+  assert.ok(!back())
+})
+
 test('pairing reserves a distinct vault reference, refuses overwrites and cannot enable cards', async () => {
   const { pairingConfig } = await import('../src/sign-in.js')
   const company = crypto.randomUUID(), secretId = crypto.randomUUID()

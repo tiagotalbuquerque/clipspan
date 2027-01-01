@@ -46,6 +46,7 @@ export function consentAction(ctx, home, requireOperator) {
         if (!saved?.handle || saved.scope.operator !== operator || saved.scope.origin !== origin ||
             saved.scope.company !== company) throw Error()
         await privateRequest(home,'signin','/revoke',{scope:saved.scope,handle:saved.handle})
+        for (const [state, entry] of pending) if (entry.scope.company === company) pending.delete(state)
         const {handle, ...binding} = saved
         await ctx.state.set(key, binding)
         return {revoked:true}
@@ -53,7 +54,9 @@ export function consentAction(ctx, home, requireOperator) {
       if (!/^[0-9a-f]{64}$/.test(digest)) throw Error()
       const scope = {company, operator, origin, target, digest}
       const call = (operation, extra) => privateRequest(home, 'signin', '/'+operation, {scope,...extra})
-      if (saved && !isDeepStrictEqual(saved.scope, scope)) throw Error()
+      // A revoked binding can request fresh consent for a new AGENTS.md revision.
+      // Never carry a live grant or pending verifier across revisions.
+      if (saved && !isDeepStrictEqual(saved.handle ? saved.scope : {...saved.scope,digest}, scope)) throw Error()
       const cfg = await ctx.config.get(company)
       if ((await leader(ctx,company)).source !== target || cfg?.enabled) throw Error()
       if (saved?.handle && (op === 'prepare' || op === 'status')) {
@@ -92,7 +95,7 @@ export function consentAction(ctx, home, requireOperator) {
         if (pending.size >= 128) throw Error()
         const verifier = randomBytes(32).toString('hex')
         const challenge = createHash('sha256').update(verifier).digest('hex')
-        const result = await call(op, {challenge})
+        const result = await call(op, {challenge,returnPath:params.returnPath})
         pending.set(result.state, {scope, verifier, issuer:new URL(result.url).origin, expiry:Date.now()+300000})
         return {state:result.state, url:result.url}
       }

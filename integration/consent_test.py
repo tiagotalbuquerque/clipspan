@@ -22,6 +22,35 @@ class ConsentTest(unittest.TestCase):
         self.verifier = secrets.token_hex(32)
         self.state = self.store.begin(self.scope, hashlib.sha256(self.verifier.encode()).hexdigest())
 
+    def test_tab_return_is_pinned_and_consumed(self):
+        challenge = hashlib.sha256(self.verifier.encode()).hexdigest()
+        for path in ['//evil', '/\\evil', '/%2fhost', '/a/../api', '/a?next=x', 'https://evil', '/a#x']:
+            with self.assertRaises(PermissionError):
+                self.store.begin(self.scope, challenge, path)
+        state = self.store.begin(self.scope, challenge, '/org/plugins/clipspan')
+        self.assertEqual(self.store.return_path(state), '/org/plugins/clipspan')
+        code = self.store.decide(state, 'owner', 'finance', 'test-ceo', False)
+        with self.assertRaises(PermissionError):
+            self.store.return_path(state)
+        self.store.exchange(state, self.scope, code, self.verifier)
+
+    def test_wrong_scope_burns_code_and_revocation_cancels_pending_renewal(self):
+        challenge = hashlib.sha256(self.verifier.encode()).hexdigest()
+        for key, value in [('operator','other'),('origin','https://other.example.org'),
+                           ('company',str(uuid4())),('target',str(uuid4())),('digest','a'*64)]:
+            state = self.store.begin(self.scope, challenge)
+            code = self.store.decide(state,'owner','finance','test-ceo',False)
+            for scope in (dict(self.scope, **{key:value}), self.scope):
+                with self.assertRaises(PermissionError):
+                    self.store.exchange(state,scope,code,self.verifier)
+        code = self.store.decide(self.state,'owner','finance','test-ceo',False)
+        grant = self.store.exchange(self.state,self.scope,code,self.verifier)
+        state = self.store.begin(self.scope,challenge)
+        code = self.store.decide(state,'owner','finance','test-ceo',False)
+        self.store.revoke(grant,self.scope)
+        with self.assertRaises(PermissionError):
+            self.store.exchange(state,self.scope,code,self.verifier)
+
     def test_scoped_exchange(self):
         code = self.store.decide(self.state, 'owner', 'finance', 'test-ceo', False)
         grant = self.store.exchange(self.state, self.scope, code, self.verifier)
@@ -30,6 +59,26 @@ class ConsentTest(unittest.TestCase):
             self.store.exchange(self.state, self.scope, code, self.verifier)
         with self.assertRaises(PermissionError):
             self.store.resolve(grant, dict(self.scope, company=str(uuid4())))
+
+    def test_revocation_retry_and_explicit_new_revision(self):
+        from consent import same_destination
+        revised = dict(self.scope, digest='f'*64)
+        self.assertTrue(same_destination(self.scope, revised))
+        for key, value in [('operator','other'),('origin','https://other.example.org'),
+                           ('company',str(uuid4())),('target',str(uuid4()))]:
+            self.assertFalse(same_destination(self.scope, dict(revised, **{key:value})))
+        code = self.store.decide(self.state,'owner','finance','test-ceo',False)
+        grant = self.store.exchange(self.state,self.scope,code,self.verifier)
+        with self.assertRaises(PermissionError):
+            self.store.resolve(grant,revised)
+        self.store.revoke(grant,self.scope)
+        self.store.revoke(grant,self.scope)
+        state = self.store.begin(revised,hashlib.sha256(self.verifier.encode()).hexdigest())
+        code = self.store.decide(state,'owner','finance','test-ceo',False)
+        new = self.store.exchange(state,revised,code,self.verifier)
+        with self.assertRaises(PermissionError):
+            self.store.revoke(grant,self.scope)
+        self.assertEqual(self.store.resolve(new,revised)['profile'],'test-ceo')
 
     def test_restart_renewal_and_revoke(self):
         from consent import Ledger

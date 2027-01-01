@@ -11,7 +11,7 @@ import socket
 import sys
 import time
 from aiohttp import ClientSession, ClientTimeout, ClientError
-from dashboard.consent import check
+from dashboard.consent import check, same_destination
 
 here = Path(__file__).resolve().parent
 
@@ -66,7 +66,9 @@ class Runtime:
         binding = dict(scope=scope, profile=name, identity=choice['identity'], tenant=choice['tenant'],
                        fingerprint=hashlib.sha256(credential.encode()).hexdigest())
         if receipt.exists():
-            check(not receipt.is_symlink() and json.loads(receipt.read_text()) == binding)
+            check(not receipt.is_symlink())
+            original = json.loads(receipt.read_text())
+            check(same_destination(original['scope'], scope) and dict(original, scope=scope) == binding)
             credential = (base / 'route.key').read_text()
         else:
             check(not profile.is_symlink() and profile.is_dir() != choice['create'])

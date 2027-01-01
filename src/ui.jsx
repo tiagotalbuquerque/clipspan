@@ -2,7 +2,7 @@ import React from 'react'
 import { dashboardAddress } from './dashboard.js'
 import { LeadershipStep } from './leadership-step.jsx'
 import { createSwitchProfile, reviewSwitch } from './operator.js'
-import { startSignIn } from './sign-in.js'
+import { startSignIn, takeReturn } from './sign-in.js'
 function SwitchStep({ plugin, companyId, pairedProfile }) {
   const [profile, edit] = React.useState(pairedProfile ?? ''),
     [draft, propose] = React.useState(null),
@@ -144,12 +144,21 @@ const modes = [
     'Cartões novos e edições no Hermes também podem alterar esta organização.',
   ],
 ]
-function DashboardLogin({ companyId, plugin }) {
+function DashboardLogin({ companyId, plugin, returning }) {
   const [paired, select] = React.useState(null)
   const [status, report] = React.useState('')
   const [pending, wait] = React.useState(false)
   const current = React.useRef(null)
   React.useEffect(() => () => current.current?.abort(), [])
+  React.useEffect(() => {
+    if (returning?.current?.companyId !== companyId) return
+    const timer = setTimeout(() => {
+      const result = returning.current
+      returning.current = null
+      if (result) run(result)
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [companyId, plugin, returning])
   async function run(mode) {
     if (current.current) return
     const controller = new AbortController()
@@ -158,13 +167,14 @@ function DashboardLogin({ companyId, plugin }) {
     report(mode === 'revoke' ? 'Revogando…' : 'Confirme a empresa e o perfil no Hermes.')
     try {
       const result = await startSignIn(api, plugin, companyId, controller.signal, mode)
+      if (result.redirecting) return
       select(result.paired && result.providerReady ? result.profile : null)
-      report(result.revoked ? 'Consentimento revogado.' :
+      report(result.denied ? 'Conexão recusada.' : result.revoked ? 'Consentimento revogado.' :
         `Perfil ${result.profile} confirmado no grupo ${result.tenant}. ` + (result.providerReady
           ? 'Revise a migração separadamente.'
           : 'Provedor indisponível. Migração bloqueada. Reconecte quando o modelo local responder.'))
     } catch {
-      report(controller.signal.aborted ? 'Cancelado.' : 'Autorização não confirmada. Confira a sessão, a janela do Hermes e a conexão do servidor.')
+      report(controller.signal.aborted ? 'Cancelado.' : 'Autorização não confirmada. Tente entrar nesta aba. Se AGENTS.md mudou, revogue o consentimento anterior antes de entrar novamente.')
     } finally {
       current.current = null
       wait(false)
@@ -173,6 +183,7 @@ function DashboardLogin({ companyId, plugin }) {
   return <div>
     <p>Use sua conta somente na janela do Hermes. Os cartões continuam desligados.</p>
     <button type="button" disabled={pending} onClick={() => run('begin')}>Entrar no Hermes</button>
+    <button type="button" disabled={pending} onClick={() => run('tab')}>Entrar nesta aba</button>
     <button type="button" disabled={pending} onClick={() => run('resume')}>Reconectar</button>
     {pending ? <button type="button" onClick={() => current.current?.abort()}>Cancelar</button> :
       <button type="button" onClick={() => run('revoke')}>Revogar consentimento</button>}
@@ -181,7 +192,7 @@ function DashboardLogin({ companyId, plugin }) {
   </div>
 }
 
-function Organization({ org, plugin }) {
+function Organization({ org, plugin, returning }) {
   const id = org.id,
     endpoint = `plugins/${encodeURIComponent(plugin)}`
   const config = () =>
@@ -290,7 +301,7 @@ function Organization({ org, plugin }) {
   const { saved, baseUrl, secret, tenant, mode, ack, preview } = form
   if (services?.signIn && !saved.enabled) return <section style={section}>
     <strong>2. Conectar {org.name} ao Hermes</strong>
-    <DashboardLogin key={id} companyId={id} plugin={plugin} />
+    <DashboardLogin key={id} companyId={id} plugin={plugin} returning={returning} />
   </section>
   const route = saved.companies?.find((c) => c.companyId === id)
   const offer = services?.offer
@@ -741,6 +752,7 @@ function Organization({ org, plugin }) {
 }
 
 export function ClipspanPage({ context = {} }) {
+  const returning = React.useRef(null)
   const [orgs, show] = React.useState([]),
     [id, choose] = React.useState(''),
     [plugin, bind] = React.useState(''),
@@ -748,6 +760,7 @@ export function ClipspanPage({ context = {} }) {
   React.useEffect(() => {
     let active = true
     bind('')
+    returning.current ??= takeReturn()
     Promise.all([api('companies?scope=accessible'), api('plugins/ui-contributions')])
       .then(([companies, plugins]) => {
         if (!active) return
@@ -759,7 +772,8 @@ export function ClipspanPage({ context = {} }) {
         }
         show(companies)
         choose(
-          companies.find((c) => c.id === context.companyId)?.id ??
+          companies.find((c) => c.id === returning.current?.companyId)?.id ??
+            companies.find((c) => c.id === context.companyId)?.id ??
             (companies.length === 1 ? companies[0].id : ''),
         )
         bind(key)
@@ -808,7 +822,7 @@ export function ClipspanPage({ context = {} }) {
             </select>
           </label>
           <p>Para configurar outra empresa, salve as alterações e troque a seleção.</p>
-          {id && <Organization key={id} org={orgs.find((c) => c.id === id)} plugin={plugin} />}
+          {id && <Organization key={id} org={orgs.find((c) => c.id === id)} plugin={plugin} returning={returning} />}
         </>
       ) : (
         <div role="status">

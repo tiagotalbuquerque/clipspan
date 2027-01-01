@@ -28,7 +28,7 @@ def groups(scope, identity):
     receipt = root / 'organizations' / company / 'binding.json'
     if receipt.exists():
         binding = json.loads(receipt.read_text())
-        if binding['scope'] != scope or binding['identity'] != identity:
+        if not consent.same_destination(binding['scope'], scope) or binding['identity'] != identity:
             return {}
         return {binding['tenant']: 'Grupo vinculado'}
     # New namespaces are scoped to the selected company. Never enumerate board-wide labels.
@@ -44,7 +44,7 @@ def eligible(scope, identity):
     managed = None
     if receipt.exists():
         binding = json.loads(receipt.read_text())
-        if binding['scope'] != scope or binding['identity'] != identity:
+        if not consent.same_destination(binding['scope'], scope) or binding['identity'] != identity:
             return []
         managed = binding['profile']
     return sorted(p.name for p in profiles.iterdir()
@@ -109,9 +109,10 @@ async def show(request: Request, state: str):
 async def decide(request: Request, state: str):
     db, scope, identity = pending(request, state)
     raw = await request.body()
+    path = db.return_path(state)
     if raw == b'decision=deny':
         db.cancel(state, scope)
-        return finish(scope, state, None)
+        return finish(scope, state, None, path)
     if len(raw) > 1024 or request.headers.get('content-type') != 'application/x-www-form-urlencoded':
         raise HTTPException(400)
     try:
@@ -134,16 +135,22 @@ async def decide(request: Request, state: str):
         code = db.decide(state, identity, form['tenant'], name, create)
     except (PermissionError, KeyError, ValueError, TypeError):
         raise HTTPException(403) from None
-    return finish(scope, state, code)
+    return finish(scope, state, code, path)
 
 
-def finish(scope, state, code):
+def finish(scope, state, code, path):
     nonce = secrets.token_hex(16)
     policy = dict(headers)
     policy['Content-Security-Policy'] += f"; script-src 'nonce-{nonce}'"
     payload = json.dumps(dict(type='clipspan', state=state, code=code))
     origin = json.dumps(scope['origin'])
     message = 'Consentimento registrado.' if code else 'Conexão recusada.'
+    if path:
+        policy['Referrer-Policy'] = 'no-referrer'
+        target = scope['origin'] + path + '#clipspan=' + state + '.' + (code or 'denied')
+        return HTMLResponse(f'<meta charset=utf-8>{message}'
+                            f'<script nonce="{nonce}">location.replace({json.dumps(target)})</script>',
+                            headers=policy)
     return HTMLResponse(f'<meta charset=utf-8>{message} Volte ao painel para conferir o resultado.'
                         f'<script nonce="{nonce}">if(window.opener){{window.opener.postMessage({payload}, {origin});window.close()}}</script>',
                         headers=policy)

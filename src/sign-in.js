@@ -46,9 +46,26 @@ export function acceptsReturn(event, popup, issuer, state) {
     (d.code === null || (typeof d.code === 'string' && /^[\w-]{32}$/.test(d.code)))
 }
 
+const tabKey = 'clipspan:pending:v1'
+export function takeReturn() {
+  if (typeof location === 'undefined' || !location.hash?.startsWith('#clipspan=')) return
+  const match = /^#clipspan=([\w-]{43})\.([\w-]{32}|denied)$/.exec(location.hash)
+  window.history.replaceState(window.history.state,'',location.pathname+location.search)
+  if (!match) return
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(tabKey))
+    if (!saved || saved.state !== match[1] || saved.origin !== location.origin ||
+        saved.path !== location.pathname || location.search || saved.expires <= Date.now()) return
+    window.sessionStorage.removeItem(tabKey)
+    return {...saved, code:match[2] === 'denied' ? null : match[2]}
+  } catch { return }
+}
+
 export async function startSignIn(api, plugin, companyId, signal, mode) {
-  const popup = mode === 'begin' ? window.open('about:blank', '_blank', 'popup,width=640,height=800') : null
-  if (mode === 'begin' && !popup) throw Error('Permita abrir a janela do Hermes.')
+  let popup = null
+  if (mode === 'begin') {
+    try { popup = window.open('about:blank', '_blank', 'popup,width=640,height=800') } catch {}
+  }
   let cancel
   try {
     const user = (await api('auth/get-session')).user.id
@@ -86,13 +103,38 @@ export async function startSignIn(api, plugin, companyId, signal, mode) {
       throw Error()
     }
     if (mode === 'resume') return await connect()
-    const {url, state} = await call('begin')
+    async function exchange(state, code, issuer) {
+      if ((await api('auth/get-session')).user.id !== user) throw Error()
+      signal.throwIfAborted()
+      cancel = null
+      const result = await call('exchange', {code,state})
+      if (!result.renewed) await reserve(api, plugin, companyId, {...result,origin:issuer})
+      return await connect()
+    }
+    if (typeof mode === 'object') {
+      if (mode.user !== user || mode.companyId !== companyId || mode.plugin !== plugin ||
+          mode.target !== target || mode.digest !== digest || mode.origin !== location.origin ||
+          mode.expires <= Date.now()) throw Error()
+      if (!mode.code) {
+        await call('denied',{state:mode.state})
+        return {denied:true}
+      }
+      return await exchange(mode.state,mode.code,mode.issuer)
+    }
+    const {url, state} = await call('begin',popup ? {} : {returnPath:location.pathname})
     const dest = new URL(url)
     const issuer = dashboardAddress(dest.origin).origin
     if (!issuer || issuer !== dest.origin || dest.username || dest.password || dest.pathname !== '/login' ||
-        !/^[\w-]{43}$/.test(state) || dest.searchParams.get('next') !== '/?clipspan=' + state) throw Error()
+        dest.hash || dest.searchParams.size !== 1 || !/^[\w-]{43}$/.test(state) || dest.searchParams.get('next') !== '/?clipspan=' + state) throw Error()
     cancel = () => call('cancel', {state}).catch(() => {})
     signal.throwIfAborted()
+    if (!popup) {
+      window.sessionStorage.setItem(tabKey,JSON.stringify({user,companyId,plugin,target,digest,issuer,state,
+        origin:location.origin,path:location.pathname,expires:Date.now()+300000}))
+      location.assign(url)
+      cancel = null
+      return {redirecting:true}
+    }
     const code = await new Promise((resolve, reject) => {
       function finish(value) {
         window.removeEventListener('message', receive)
@@ -114,12 +156,7 @@ export async function startSignIn(api, plugin, companyId, signal, mode) {
       window.addEventListener('message', receive)
       try { popup.location.replace(url) } catch { abort() }
     })
-    if ((await api('auth/get-session')).user.id !== user) throw Error()
-    signal.throwIfAborted()
-    cancel = null
-    const result = await call('exchange', {code,state})
-    if (!result.renewed) await reserve(api, plugin, companyId, {...result,origin:issuer})
-    return await connect()
+    return await exchange(state,code,issuer)
   } finally {
     popup?.close()
     if (cancel) await cancel()
