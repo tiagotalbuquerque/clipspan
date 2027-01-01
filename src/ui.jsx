@@ -2,8 +2,9 @@ import React from 'react'
 import { dashboardAddress } from './dashboard.js'
 import { LeadershipStep } from './leadership-step.jsx'
 import { createSwitchProfile, reviewSwitch } from './operator.js'
-function SwitchStep({ plugin, companyId }) {
-  const [profile, edit] = React.useState(''),
+import { startSignIn } from './sign-in.js'
+function SwitchStep({ plugin, companyId, pairedProfile }) {
+  const [profile, edit] = React.useState(pairedProfile ?? ''),
     [draft, propose] = React.useState(null),
     [plan, set] = React.useState(null),
     [accepted, accept] = React.useState(false),
@@ -61,9 +62,9 @@ function SwitchStep({ plugin, companyId }) {
         </>
       ) : !plan ? (
         <>
-          <button type="button" onClick={() => { propose(''); accept(false); say('') }}>Criar perfil para migração</button>
+          {!pairedProfile && <button type="button" onClick={() => { propose(''); accept(false); say('') }}>Criar perfil para migração</button>}
           <label>
-            Perfil reservado <input value={profile} onChange={(e) => edit(e.target.value)} />
+            Perfil reservado <input readOnly={!!pairedProfile} value={profile} onChange={(e) => edit(e.target.value)} />
           </label>
           <button type="button" disabled={!profile} onClick={() => run('review')}>
             Revisar migração
@@ -143,29 +144,39 @@ const modes = [
     'Cartões novos e edições no Hermes também podem alterar esta organização.',
   ],
 ]
-function DashboardLogin({ address }) {
-  const { href, error, origin, local } = dashboardAddress(address)
-  if (!href) return error ? <small role="alert">{error}</small> : null
-  return (
-    <div>
-      <p>
-        Confira o destino: <strong>{origin}</strong>. Informe a senha somente no próprio Hermes.
-      </p>
-      {local && (
-        <p>
-          Este endereço abre o computador do navegador. Em um contêiner, ele aponta para outro
-          ambiente.
-        </p>
-      )}
-      <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-        Entrar no Hermes ↗
-      </a>
-      <p>
-        Entrar no painel não autoriza o servidor. Não copie senhas ou códigos. O administrador
-        precisa preparar a conexão separadamente.
-      </p>
-    </div>
-  )
+function DashboardLogin({ companyId, plugin }) {
+  const [paired, select] = React.useState(null)
+  const [status, report] = React.useState('')
+  const [pending, wait] = React.useState(false)
+  const current = React.useRef(null)
+  React.useEffect(() => () => current.current?.abort(), [])
+  async function run(mode) {
+    if (current.current) return
+    const controller = new AbortController()
+    current.current = controller
+    wait(true)
+    report(mode === 'revoke' ? 'Revogando…' : 'Confirme a empresa e o perfil no Hermes.')
+    try {
+      const result = await startSignIn(api, plugin, companyId, controller.signal, mode)
+      select(result.paired ? result.profile : null)
+      report(result.revoked ? 'Consentimento revogado.' :
+        `Perfil ${result.profile} confirmado no grupo ${result.tenant}. Revise a migração separadamente.`)
+    } catch {
+      report(controller.signal.aborted ? 'Cancelado.' : 'Autorização não confirmada. Confira a sessão, a janela do Hermes e a conexão do servidor.')
+    } finally {
+      current.current = null
+      wait(false)
+    }
+  }
+  return <div>
+    <p>Use sua conta somente na janela do Hermes. Os cartões continuam desligados.</p>
+    <button type="button" disabled={pending} onClick={() => run('begin')}>Entrar no Hermes</button>
+    <button type="button" disabled={pending} onClick={() => run('resume')}>Reconectar</button>
+    {pending ? <button type="button" onClick={() => current.current?.abort()}>Cancelar</button> :
+      <button type="button" onClick={() => run('revoke')}>Revogar consentimento</button>}
+    <p role="status">{status}</p>
+    {paired && <SwitchStep key={paired} plugin={plugin} companyId={companyId} pairedProfile={paired} />}
+  </div>
 }
 
 function Organization({ org, plugin }) {
@@ -497,6 +508,7 @@ function Organization({ org, plugin }) {
                   : 'Buscando grupos no Hermes…'}
             </div>
           )}
+          {!saved.enabled && <DashboardLogin key={id} companyId={id} plugin={plugin} />}
           {!saved.localGrant && !canPair && (
             <details open={available && (!connected || lookup.state === 'failed')}>
               <summary>
@@ -518,7 +530,6 @@ function Organization({ org, plugin }) {
                   o endereço do agente.
                 </small>
               </label>
-              <DashboardLogin address={baseUrl} />
               {available && (
                 <details onToggle={(e) => showAdvanced(e.currentTarget.open)}>
                   <summary>Avançado · conectar com chave salva</summary>

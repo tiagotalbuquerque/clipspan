@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { getAgentWorkEligibility } from '@paperclipai/shared'
 
 // The path never comes from config or action parameters. No fallback to TCP.
+export { socket as privateSocket }
 async function socket(home, companyId) {
   const dir = join(home, '.clipspan')
   const path = join(dir, companyId)
@@ -24,7 +25,13 @@ export async function challenge(home, scope) {
   return (await pairedRequest(home, scope, '/check', scope)).lease
 }
 export async function pairedRequest(home, scope, path, payload) {
-  const socketPath = await socket(home, scope.companyId)
+  const result = await privateRequest(home, scope.companyId, path, payload)
+  if (!/^[a-f0-9]{64}$/.test(result.lease)) throw Error()
+  return result
+}
+export async function privateRequest(home, name, path, payload) {
+  if (!/^(?:signin|[a-f0-9-]{36})$/.test(name)) throw Error()
+  const socketPath = await socket(home, name)
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -32,7 +39,7 @@ export async function pairedRequest(home, scope, path, payload) {
         path,
         method: 'POST',
         agent: false,
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(name === 'signin' ? 35000 : 4500),
         headers: { 'Content-Type': 'application/json' },
       },
       (res) => {
@@ -45,8 +52,7 @@ export async function pairedRequest(home, scope, path, payload) {
         })
         res.on('end', () => {
           try {
-            const { lease } = JSON.parse(body)
-            if (res.statusCode !== 200 || !/^[a-f0-9]{64}$/.test(lease)) throw Error()
+            if (res.statusCode !== 200) throw Error()
             resolve(JSON.parse(body))
           } catch (e) {
             reject(e)

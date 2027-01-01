@@ -3,6 +3,7 @@ import { paperclip } from './paperclip.js'
 import { registerLeadership } from './leadership.js'
 import { localAuthority } from './local-authority.js'
 import { switchAgent } from './switch-agent.js'
+import { consentAction } from './consent-action.js'
 import { dashboardAddress } from './dashboard.js'
 import { groupClient, groupOffer, pluginHome } from './group.js'
 
@@ -95,6 +96,7 @@ export function makePlugin(deps) {
         )
           throw Error('Not authorized')
       }
+      ctx.actions.register('hermes-signin', consentAction(ctx, home, requireOperator))
       ctx.actions.register('setup-status', async (params, context) => {
         requireOperator(params, context)
         // Presence is not approval. Never resolve credentials just to render setup.

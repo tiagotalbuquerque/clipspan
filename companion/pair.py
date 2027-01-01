@@ -30,10 +30,17 @@ async def serve(args):
         raise ValueError('O processo local precisa da credencial do próprio gateway.')
     company = str(UUID(args.company))
     scope = dict(companyId=company, tenant=args.group, target=str(UUID(args.agent)),
-                 origin=args.dashboard, profile=profile, gateway=args.gateway)
+                 origin=args.dashboard, profile=profile,
+                 gateway=(f'http://127.0.0.1:18642/p/{profile}' if args.transport and os.getenv('CLIPSPAN_PROOF_KEY') else args.gateway))
+    proof_key = os.environ.get('CLIPSPAN_PROOF_KEY', key) if args.transport else key
     os.umask(0o077)
     root = Path(__file__).resolve().parents[1] / '.clipspan'
-    root.mkdir(mode=0o700, exist_ok=True)
+    if args.transport:
+        root = Path(args.transport)
+        if root.name != '.clipspan' or root.resolve() != root or not root.is_dir():
+            raise PermissionError('Transporte privado indisponível.')
+    else:
+        root.mkdir(mode=0o700, exist_ok=True)
     if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise PermissionError('Diretório de pareamento inseguro.')
     # Keep both locks until exit. No concurrent lease on a company or a profile.
@@ -144,7 +151,7 @@ async def serve(args):
                     elif op != 'inspect':
                         raise web.HTTPConflict()
                     return web.json_response(dict(lease=lease, soul=read(path),
-                        proof=hmac.new(key.encode(), body['nonce'].encode(), hashlib.sha256).hexdigest()))
+                        proof=hmac.new(proof_key.encode(), body['nonce'].encode(), hashlib.sha256).hexdigest()))
             app.router.add_post('/switch', switch)
         app.router.add_post('/check', check)
         runner = web.AppRunner(app, access_log=None)
@@ -178,5 +185,6 @@ if __name__ == '__main__':
     parser.add_argument('--approve', action='store_true', required=True,
                         help='Autorizar a sessão vazia e temporária no perfil atual')
     parser.add_argument('--switch-user')
+    parser.add_argument('--transport')
     parser.add_argument('--agents-sha256')
     asyncio.run(serve(parser.parse_args()))

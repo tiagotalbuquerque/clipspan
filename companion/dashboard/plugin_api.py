@@ -1,0 +1,127 @@
+"""Only the gated primary Hermes session can approve a Clipspan request."""
+import html
+import hmac
+import re
+import secrets
+from urllib.parse import parse_qs
+import importlib.util
+import json
+from pathlib import Path
+from fastapi import APIRouter, Request, HTTPException
+from fastapi.responses import HTMLResponse
+from hermes_constants import get_hermes_home
+
+spec = importlib.util.spec_from_file_location('clipspan_consent', Path(__file__).with_name('consent.py'))
+consent = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(consent)
+router = APIRouter()
+root = Path(get_hermes_home()) / 'clipspan'
+csrf_key = secrets.token_bytes(32)
+
+
+def proof(state, identity):
+    return hmac.digest(csrf_key, (identity + ':' + state).encode(), 'sha256').hex()
+
+
+def eligible(scope, identity):
+    base = root / 'organizations' / scope['company']
+    profiles = base / '.hermes' / 'profiles'
+    if not profiles.is_dir() or profiles.resolve() != profiles:
+        return []
+    receipt = base / 'binding.json'
+    managed = None
+    if receipt.exists():
+        binding = json.loads(receipt.read_text())
+        if binding['scope'] != scope or binding['identity'] != identity:
+            return []
+        managed = binding['profile']
+    return sorted(p.name for p in profiles.iterdir()
+                  if re.fullmatch('[a-z][a-z0-9_-]{0,62}', p.name)
+                  and p.name not in ('default', 'hermes', 'new')
+                  and not p.is_symlink() and p.is_dir() and not p.stat().st_mode & 0o077
+                  and (p / 'SOUL.md').is_file() and not (p / 'SOUL.md').is_symlink()
+                  and (p.name == managed if managed else not (p / '.env').exists()))
+headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+           'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"}
+
+
+def pending(request, state):
+    session = getattr(request.state, 'session', None)
+    if not session or not session.user_id or not session.provider or not getattr(request.app.state, 'auth_required', False):
+        raise HTTPException(403)
+    origins = json.loads((root / 'origins.json').read_text())
+    db = consent.Ledger(root / 'consent.db')
+    try:
+        scope = db.inspect(state)
+        consent.check(scope['origin'] == origins['board'])
+        consent.check(request.headers.get('host') == origins['hermes'].split('://')[1])
+        if request.method == 'POST':
+            consent.check(request.headers.get('origin') == origins['hermes'])
+    except PermissionError:
+        raise HTTPException(403) from None
+    return db, scope, consent.digest(json.dumps([session.provider, session.issuer, session.user_id]))
+
+
+@router.get('/consent/{state}')
+async def show(request: Request, state: str):
+    db, scope, identity = pending(request, state)
+    fields = ''.join(f'<dt>{label}</dt><dd>{html.escape(scope[key])}</dd>' for key, label in [
+        ('origin', 'Painel'), ('operator', 'Operador'), ('company', 'Empresa'), ('target', 'CEO'),
+        ('digest', 'Resumo SHA-256 de AGENTS.md')])
+    options = ''.join(f'<option>{name}</option>' for name in eligible(scope, identity))
+    return HTMLResponse('<meta charset=utf-8><title>Clipspan</title><h1>Conectar ao Hermes</h1>'
+                        f'<dl>{fields}</dl><p>Cartões desligados. A migração exige revisão separada.</p>'
+                        '<form method=post><button name=decision value=deny>Negar</button></form>'
+                        '<form method=post>'
+                        f'<input type=hidden name=csrf value="{proof(state, identity)}">'
+                        f'<label>Grupo exclusivo <select name=tenant><option>org-{scope["company"]}</option></select></label>'
+                        '<label>Perfil <select name=profile required><option value="">Selecione</option>'
+                        f'{options}<option value=new>Criar perfil isolado</option></select></label>'
+                        '<label>Nome se novo <input name=name maxlength=63></label>'
+                        '<p>Autoriza preparar apenas a rota e o pareamento deste CEO por uma hora. '
+                        'Não autoriza sincronização nem alteração das instruções.</p>'
+                        '<button name=decision value=allow>Autorizar pareamento</button></form>', headers=headers)
+
+
+@router.post('/consent/{state}')
+async def decide(request: Request, state: str):
+    db, scope, identity = pending(request, state)
+    raw = await request.body()
+    if raw == b'decision=deny':
+        db.cancel(state, scope)
+        return finish(scope, state, None)
+    if len(raw) > 1024 or request.headers.get('content-type') != 'application/x-www-form-urlencoded':
+        raise HTTPException(400)
+    try:
+        params = parse_qs(raw.decode('ascii'), keep_blank_values=True, strict_parsing=True, max_num_fields=5)
+        consent.check(all(len(values) == 1 for values in params.values()))
+        form = {key: values[0] for key, values in params.items()}
+        consent.check(form['decision'] == 'allow' and hmac.compare_digest(form['csrf'], proof(state, identity)))
+        consent.check(form['tenant'] == 'org-' + scope['company'])
+        create = form['profile'] == 'new'
+        name = form['name'] if create else form['profile']
+        consent.check(re.fullmatch('[a-z][a-z0-9_-]{0,62}', name) and name != 'new')
+        target = root.parent / 'profiles' / name
+        base = root / 'organizations' / scope['company']
+        local = base / '.hermes' / 'profiles' / name
+        if create:
+            consent.check(not target.is_symlink() and not target.exists() and not local.exists()
+                          and not local.is_symlink() and not (base / 'binding.json').exists())
+        else:
+            consent.check(name in eligible(scope, identity))
+        code = db.decide(state, identity, form['tenant'], name, create)
+    except (PermissionError, KeyError, ValueError, TypeError):
+        raise HTTPException(403) from None
+    return finish(scope, state, code)
+
+
+def finish(scope, state, code):
+    nonce = secrets.token_hex(16)
+    policy = dict(headers)
+    policy['Content-Security-Policy'] += f"; script-src 'nonce-{nonce}'"
+    payload = json.dumps(dict(type='clipspan', state=state, code=code))
+    origin = json.dumps(scope['origin'])
+    message = 'Consentimento registrado.' if code else 'Conexão recusada.'
+    return HTMLResponse(f'<meta charset=utf-8>{message} Volte ao painel para conferir o resultado.'
+                        f'<script nonce="{nonce}">if(window.opener){{window.opener.postMessage({payload}, {origin});window.close()}}</script>',
+                        headers=policy)

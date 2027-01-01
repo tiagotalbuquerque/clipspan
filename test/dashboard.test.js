@@ -22,12 +22,12 @@ test('no link for remote HTTP, ambiguous addresses, credentials or API endpoints
   }
 })
 
-test('sign-in is isolated navigation, not a form, worker action or credential exchange', () => {
+test('sign-in starts a scoped request and never collects credentials', () => {
   const ui = readFileSync(new URL('../src/ui.jsx', import.meta.url), 'utf8')
   const login = ui.slice(ui.indexOf('function DashboardLogin'), ui.indexOf('function Organization'))
   assert.match(login, /Entrar no Hermes/)
-  assert.match(login, /href=\{href\}[^>]*target="_blank"[^>]*rel="noopener noreferrer"/)
-  assert.doesNotMatch(login, /<input|fetch\(|api\(|postMessage|onClick|localStorage/)
+  assert.match(login, /startSignIn/)
+  assert.doesNotMatch(login, /<input|document.cookie|localStorage/)
   assert.match(ui, /if \(!advanced\) return[^}]+api\(`companies\/\$\{id\}\/secrets`/)
   assert.match(ui, /baseUrl: e.target.value,\s*secret: ''/)
 })
