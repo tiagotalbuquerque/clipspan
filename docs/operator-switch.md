@@ -1,6 +1,8 @@
 # Clipspan 0.3.0 — conectar, migrar e reverter
 
-Versão local sem publicação. Use uma instância Linux descartável e leia [o contrato e os limites](sign-in-lab.md). O procedimento abaixo substitui os comandos da RC5. Não use o `install.py` da raiz do repositório para esta integração.
+Valide primeiro em uma instância Linux descartável e leia [o contrato e os limites](sign-in-lab.md). Não use o `install.py` da raiz do repositório, nem o procedimento histórico abaixo. Só instale um pacote de release depois de verificar sua origem e seu SHA-256.
+
+**Se já usa 0.2.0:** suspenda as gravações, mantenha a sincronização desligada e guarde o diretório anterior, a configuração integral de cada empresa, as referências do cofre e um snapshot consistente dos dados. Preserve o caminho registrado e o ID do plugin; use a atualização nativa em vez de instalar uma segunda cópia. A configuração antiga não equivale a consentimento. Para voltar, reverta a migração e revogue primeiro. Ainda na 0.3.0, restaure por `POST /api/plugins/:id/config` com `companyId` e `configJson` originais. Confira a igualdade integral por `GET /api/plugins/:id/config?companyId=...`, inclusive a ausência de campos novos como `authorizedGroups`. Remova o complemento conforme o roteiro abaixo, recoloque o diretório anterior no mesmo caminho e use `POST /api/plugins/:id/upgrade` com `version` igual a `0.2.0`. Confira `ready`, ID, configuração, referências, vínculos, worker e interface antes de retomar. Se houver divergência, pare: não force SQL nem use purge.
 
 ## Instalar uma vez por instância
 

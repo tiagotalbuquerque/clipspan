@@ -1,5 +1,11 @@
 # Security and deployment boundary
 
+## 0.3.0 browser sign-in
+
+Use private HTTPS origins, authenticated dashboards and a trusted host. The operator approves a specific company, CEO, group and dedicated profile. A grant lasts at most one hour. Do not log callback URLs, cookies, request bodies or vault values. Never supply a personal session or a dashboard token to the plugin. A shared UID is not an OS sandbox. Review the instructions before migration; undo migration before revocation. Revocation retains the profile, board and backup. Sign-in does not grant card access or delegate a model subscription. See [operator recovery](docs/operator-switch.md).
+
+## Legacy card synchronization and manual setup
+
 This community connector is for **one trusted operator group**. System plugins are executable code. Use the published package and verify its digest. Keep a backup of both boards and plugin state. Test first in a disposable instance.
 
 * The Hermes dashboard session is powerful, not a per-tenant or Kanban-only token. Prefer a dedicated dashboard, restricted service identity, private networking, a loopback tunnel or an HTTPS gateway allowing only the documented routes. Never expose the dashboard to the public Internet for this integration. Use the Paperclip secret picker; never include token values in config, logs or issues. Restrict egress to the intended endpoint. Only trusted instance admins should configure the plugin.

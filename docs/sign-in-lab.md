@@ -1,4 +1,6 @@
-# Pareamento via Hermes — candidato local, não instalar em produção
+# Pareamento via Hermes — contrato da 0.3.0 e testes isolados
+
+Os comandos de laboratório não são instruções de instalação em produção. Para instalar e reverter, consulte o [guia do operador](operator-switch.md).
 
 O caminho novo usa o login do navegador do Hermes em modo autenticado, na raiz de uma origem HTTPS. Não usa o login nativo do Desktop como se fosse uma permissão de integração: o redirecionamento RFC 8252 exige loopback e os tokens dão acesso à sessão. O painel de consentimento é uma extensão do servidor Hermes. O destino pós-login é `/?clipspan=ESTADO`, não `/api/...` (recusado pelo Hermes). A extensão navega para o formulário autenticado. O retorno envia por `postMessage` à origem fixa apenas estado e código efêmero ou recusa. O worker verifica o ator e o CEO e guarda o verificador; o conector verifica o desafio SHA-256. Uma solicitação dura cinco minutos, o código dura até 60 segundos e a autorização, uma hora. O uso continuado exige renovação.
 
