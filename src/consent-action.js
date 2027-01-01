@@ -109,7 +109,7 @@ export function consentAction(ctx, home, requireOperator) {
         if (status.pending) return {pending:true}
         if (status.gateway !== gateway || status.profile !== profile || status.origin !== issuer || status.tenant !== tenant) throw Error()
         const destination = {companyId:company,tenant,target,profile,origin:issuer,gateway}
-        const {ready} = await pairedRequest(home,destination,'/provider',destination)
+        const {ready,login} = await pairedRequest(home,destination,'/provider',destination)
         // Prove the actual adapter path as well as the independent host identity.
         if (!/^[a-z][a-z0-9_-]{0,62}$/.test(profile) || saved.secret !== cfg.switchKey.secretId) throw Error()
         const token = await ctx.secrets.resolve(cfg.switchKey,{companyId:company,configPath:'switchKey'})
@@ -117,7 +117,8 @@ export function consentAction(ctx, home, requireOperator) {
         const response = await fetch(gateway+'/v1/models',{redirect:'error',signal:AbortSignal.timeout(4000),
           headers:{Authorization:'Bearer '+token}})
         if (!response.ok || !Array.isArray((await response.json()).data)) throw Error()
-        return {paired:true,profile,tenant,providerReady:ready === true,linked:current.gateway===gateway}
+        return {paired:true,profile,tenant,providerReady:ready === true,linked:current.gateway===gateway,
+          ...(!ready && login && issuer.startsWith('https://') ? {providerUrl:issuer+'/api/plugins/clipspan/provider/'+profile} : {})}
       }
       if (op === 'begin') {
         for (const [k,v] of pending) if (v.expiry <= Date.now()) pending.delete(k)

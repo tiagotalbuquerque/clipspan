@@ -47,7 +47,8 @@ export function switchAgent(ctx, home) {
     const scope = { companyId, target, tenant: base.tenant, origin: base.origin, profile, gateway }
     check(p.user === user && target === p.source)
     const op = p.op.slice(7), state = await ctx.state.get(stateKey)
-    const plan = op === 'recover' ? state?.rollback : plans.get(companyId)
+    const verifying = op === 'recover' || op === 'check'
+    const plan = verifying ? state?.rollback : plans.get(companyId)
     if (op === 'cancel') {
       check(plan?.stage === 'preview' && plan.user === user && p.ticket === plan.ticket)
       plans.delete(companyId)
@@ -58,7 +59,7 @@ export function switchAgent(ctx, home) {
     else
       check(
         plan &&
-          (op === 'recover' || plan.ticket === p.ticket) &&
+          (verifying || plan.ticket === p.ticket) &&
           same(scope, plan.scope) &&
           same(cfg, plan.cfg) &&
           user === plan.user,
@@ -110,7 +111,7 @@ export function switchAgent(ctx, home) {
     const sourceType = fresh ? a.adapterType : plan.sourceType
     const { paths, settings } = splitSource(sourceType, sourceConfig)
     const destination = { ...paths, ...clearInherited(settings), apiBaseUrl: gateway, apiKey }
-    const live = ['finish', 'undo', 'recover'].includes(op)
+    const live = verifying || ['finish', 'undo'].includes(op)
     if (live) {
       const { projectionClass, projectionAllowlistKey, ...ref } = a.adapterConfig.apiKey
       check(
@@ -190,10 +191,11 @@ export function switchAgent(ctx, home) {
       })
       return { ticket, expires, gateway, apiKey }
     }
-    if (op === 'recover') {
+    if (verifying) {
       check(plan.stage === 'applied' && state.attempt === ticket && !state.pending && soul === plan.next &&
         plan.afterRevision === p.revision && same(plan.identity,JSON.parse(JSON.stringify(identity))) &&
         (await local('verify')).soul === plan.next)
+      if (op === 'check') return {verified:true}
       plans.set(companyId,{...plan,lease,identity})
       return {ticket,revision:plan.revision,sourceConfig,sourceType,gateway}
     }

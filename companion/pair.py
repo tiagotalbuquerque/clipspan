@@ -22,6 +22,9 @@ from hermes_state import SessionDB
 async def provider_ready():
     try:
         expected = json.loads(os.environ['CLIPSPAN_LOCAL_MODEL'])
+        if expected is None:
+            from dashboard.provider import ready
+            return ready(Path(get_hermes_home()))
         if not expected or not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{3,4}/v1',expected['base_url']):
             return False
         from hermes_cli.config import load_config_readonly
@@ -109,7 +112,8 @@ async def serve(args):
         if args.transport and 'CLIPSPAN_PROOF_KEY' in os.environ:
             async def provider(request):
                 await check(request)
-                return web.json_response(dict(lease=lease,ready=await provider_ready()))
+                return web.json_response(dict(lease=lease,ready=await provider_ready(),
+                    login=json.loads(os.environ['CLIPSPAN_LOCAL_MODEL']) is None))
             app.router.add_post('/provider',provider)
         if args.switch_user:
             if not re.fullmatch('[0-9a-f]{64}', args.agents_sha256 or ''):
@@ -200,6 +204,28 @@ async def serve(args):
                     return web.json_response(dict(lease=lease, soul=read(path),
                         proof=hmac.new(proof_key.encode(), body['nonce'].encode(), hashlib.sha256).hexdigest()))
             app.router.add_post('/switch', switch)
+            if args.transport and 'CLIPSPAN_PROOF_KEY' in os.environ:
+                async def cards(request):
+                    from cards import access
+                    from dashboard.consent import Ledger
+                    body = await request.json()
+                    home = Path(get_hermes_home())
+                    async with lock:
+                        if (body.get('scope') != scope or not current or current[2]!='applied' or
+                                current[0]!=body.get('ticket') or hashlib.sha256(read(path).encode()).hexdigest()!=current[1]
+                                or not await proof() or time.monotonic()>=deadline):
+                            raise web.HTTPForbidden()
+                        try:
+                            grant = dict(company=company,operator=args.switch_user,target=scope['target'],
+                                         origin=os.environ['CLIPSPAN_BOARD_ORIGIN'],digest=args.agents_sha256)
+                            choice = Ledger(home.parents[4]/'consent.db').resolve(body['handle'],grant)
+                            if choice['tenant']!=args.group or choice['profile']!=profile:
+                                raise PermissionError()
+                            result = access(home.parents[1],args.group,body['op'],body['args'])
+                            return web.json_response(dict(lease=lease,result=result))
+                        except Exception:
+                            raise web.HTTPForbidden() from None
+                app.router.add_post('/cards',cards)
         app.router.add_post('/check', check)
         runner = web.AppRunner(app, access_log=None)
         with SessionDB() as db:

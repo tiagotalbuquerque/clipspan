@@ -47,7 +47,8 @@ def serve(directory):
     async def ensure(scope, choice, credential):
         company = scope['company']
         if company in running:
-            if not jobs[company].done() or healthy(running[company]):
+            current = running[company]
+            if not jobs[company].done() or (healthy(current) and current.has_login == (current.profile/'auth.json').exists()):
                 check(hmac.compare_digest(running[company].access, credential))
                 return jobs[company]
             await shutdown(company)
@@ -102,6 +103,12 @@ def serve(directory):
                 if not isinstance(payload,dict) or any(key in payload for key in (
                         'provider','base_url','api_key','profile','toolsets','tools','model_provider','route')):
                     raise web.HTTPForbidden()
+                if not origins.get('model'):
+                    from dashboard.provider import MODEL, owned
+                    if (not runtime.has_login or payload.get('model',MODEL) != MODEL or
+                            not (runtime.profile/'auth.json').is_file() or
+                            owned(runtime.profile)['identity'] != choice['identity']):
+                        raise web.HTTPForbidden()
             except ValueError:
                 raise web.HTTPBadRequest() from None
         async with ClientSession(timeout=ClientTimeout(total=1800), trust_env=False) as client:

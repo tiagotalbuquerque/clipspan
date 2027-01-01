@@ -21,6 +21,7 @@
   "files": [
     "dist",
     "companion/pair.py",
+    "companion/cards.py",
     "companion/create.py",
     "companion/install.py",
     "companion/clipspan.service",

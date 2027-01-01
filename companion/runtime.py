@@ -12,6 +12,7 @@ import sys
 import time
 from aiohttp import ClientSession, ClientTimeout, ClientError
 from dashboard.consent import authorized_owner, boards, check, same_destination
+from dashboard import provider
 
 here = Path(__file__).resolve().parent
 
@@ -72,6 +73,7 @@ def retire(root, scope):
             env.unlink()
         route.unlink()
     check(not env.exists())
+    provider.remove(profile)
     receipt.unlink()
 
 
@@ -100,7 +102,8 @@ class Runtime:
         if not (base/'owner.json').exists():
             with (base/'owner.json').open('x') as file:
                 json.dump({'identity':choice['identity']},file)
-        check(profile.resolve() == profile and not (profile/'auth.json').exists()
+        check(profile.resolve() == profile and (not (profile/'auth.json').exists() or
+              (not self.model and (base/'binding.json').exists() and provider.owned(profile)['identity']==choice['identity']))
               and not (profile/'auth.json').is_symlink() and not (profile/'config.yaml').is_symlink())
         env = {k:os.environ[k] for k in ('PATH','UV_CACHE_DIR','HERMES_RUNTIME_DIR','PYTHONPATH') if k in os.environ}
         env.update(HOME=str(base), HERMES_HOME=str(home), TMPDIR=str(base),
@@ -158,6 +161,8 @@ class Runtime:
         self.url = f'http://127.0.0.1:{port}/p/{name}'
         listener = dict(env, API_SERVER_ENABLED='true', API_SERVER_HOST='127.0.0.1',
                         API_SERVER_PORT=str(port), API_SERVER_KEY=secrets.token_hex(32))
+        self.profile = profile
+        self.has_login = (profile/'auth.json').exists()
         self.gateway = await spawn(listener, '-m','hermes_cli.main','gateway','run')
         async with ClientSession(timeout=ClientTimeout(total=2),trust_env=False) as session:
             for _ in range(120):
@@ -175,7 +180,7 @@ class Runtime:
         self.path = self.sockets / company
         self.upstream = credential
         self.pair = await spawn(dict(env,HERMES_HOME=str(profile),API_SERVER_KEY=credential,CLIPSPAN_PROOF_KEY=self.access,
-                                     CLIPSPAN_LOCAL_MODEL=json.dumps(self.model)),
+                                     CLIPSPAN_LOCAL_MODEL=json.dumps(self.model),CLIPSPAN_BOARD_ORIGIN=scope['origin']),
                                 here/'pair.py',company,choice['tenant'],scope['target'],self.origin,self.url,
                                 '--transport',self.sockets,'--switch-user',scope['operator'],
                                 '--agents-sha256',scope['digest'],'--approve',output=True)

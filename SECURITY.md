@@ -4,6 +4,8 @@
 
 Use private HTTPS origins, authenticated dashboards and a trusted host. The operator approves a specific company, CEO, group and dedicated profile. A grant lasts at most one hour. Do not log callback URLs, cookies, request bodies or vault values. Never supply a personal session or a dashboard token to the plugin. A shared UID is not an OS sandbox. Review the instructions before migration; undo migration before revocation. Revocation retains the profile, board and backup. Sign-in does not grant card access or delegate a model subscription. See [operator recovery](docs/operator-switch.md).
 
+Device authorization is a separate opt-in. Hermes exchanges the code under an isolated HOME and stores provider credentials there, never in Paperclip. Use only an account approved for that company. Do not log device codes. Revocation removes the managed local credential store; revoke the upstream grant separately with the provider. Card access requires a verified migration and separate preview and confirmation. Two-way access can change public board issues. Keep the dedicated board free of dispatchers and other writers, back up both sides and disable sync before recovery.
+
 ## Legacy card synchronization and manual setup
 
 This community connector is for **one trusted operator group**. System plugins are executable code. Use the published package and verify its digest. Keep a backup of both boards and plugin state. Test first in a disposable instance.

@@ -197,6 +197,51 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     assert.notEqual(live.configurationRevision,original.configurationRevision)
     assert.deepEqual(await identity(),initial)
     assert((await soul()).includes(content))
+    mark('cards')
+    const {DatabaseSync} = await import('node:sqlite')
+    const rows = ()=>{
+      const db = new DatabaseSync(process.env.HOME+'/host/.hermes/clipspan/organizations/'+id+'/.hermes/kanban/boards/org-'+id+'/kanban.db',{readOnly:true})
+      try {return db.prepare('SELECT title,tenant FROM tasks').all()} finally {db.close()}
+    }
+    assert.equal(rows().length,0)
+    const issue=await api(`companies/${id}/issues`,{title:'Lab example',status:'backlog',priority:'medium',scope:'board'})
+    const jobs=await api(`plugins/${key}/jobs`)
+    assert.equal(jobs.length,1)
+    async function trigger(){
+      const job=`plugins/${key}/jobs/${jobs[0].id}`
+      const {runId}=await api(job+'/trigger',{})
+      for(let i=0;i<60;i++){
+        await sleep(350)
+        const list=await api(job+'/runs')
+        const run=list.find(x=>x.id===runId)
+        if(run && !['pending','queued','running'].includes(run.status)){
+          assert.equal(run.status,'succeeded')
+          return
+        }
+      }
+      throw Error('job timeout')
+    }
+    await click('Prévia dos cartões')
+    await click('Cancelar prévia')
+    assert.equal(rows().length,0)
+    mark('cards approval')
+    await click('Prévia dos cartões')
+    await page.getByText(/Criações: 1/).waitFor()
+    await click('Autorizar sincronização neste quadro')
+    await page.getByText(/Sincronização autorizada:/).waitFor()
+    mark('cards job')
+    await trigger()
+    assert.equal(rows().length,1)
+    assert.equal(rows()[0].tenant,'org-'+id)
+    assert.equal(rows()[0].title,issue.title)
+    await trigger()
+    assert.equal(rows().length,1)
+    await click('Desligar cartões')
+    await button('Prévia dos cartões').waitFor()
+    await api('issues/'+issue.id,{title:'Not copied'},'PATCH')
+    await trigger()
+    assert.equal(rows()[0].title,issue.title)
+    console.log('PASS dedicated board preview, cancellation, explicit approval and off')
     mark('stale tab revoke')
     const operator = (await api('auth/get-session')).user.id
     const denied = await page.request.post(`${board}/api/plugins/${key}/bridge/action`,{
@@ -249,11 +294,9 @@ export async function journey({board,issuer,pin,password,peer,plugin,pkg,restart
     assert.equal(await readFile(peer+'/config.yaml','utf8'),'{}\n')
     assert.deepEqual(await settings(id),previous)
     console.log('PASS revocation, external agent and profile preserved')
-    const {DatabaseSync} = await import('node:sqlite')
-    const db = new DatabaseSync(process.env.HOME+'/host/.hermes/clipspan/organizations/'+id+'/.hermes/kanban/boards/org-'+id+'/kanban.db',{readOnly:true})
-    try { assert.equal(db.prepare('SELECT count(*) AS n FROM tasks').get().n,0) } finally { db.close() }
-    assert.equal((await api(`companies/${id}/issues`)).length,0)
-    console.log('PASS no board tasks or company issues')
+    assert.equal(rows().length,1)
+    assert.equal((await api(`companies/${id}/issues`)).length,1)
+    console.log('PASS one synthetic card only; no duplicates or writes after off')
     mark('uninstall')
     await api(`plugins/${key}`,undefined,'DELETE')
     assert(!(await api('plugins')).some(item=>item.id===key && item.status==='ready'))

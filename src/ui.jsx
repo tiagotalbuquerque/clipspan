@@ -150,8 +150,43 @@ const modes = [
     'Cartões novos e edições no Hermes também podem alterar esta organização.',
   ],
 ]
+function BoardConsent({companyId,plugin,tenant}) {
+  const [mode,choose]=React.useState('observe'), [active,set]=React.useState(null)
+  const [preview,show]=React.useState(null), [busy,lock]=React.useState(false), [error,say]=React.useState('')
+  async function act(op){
+    lock(true);say('');show(null)
+    try {
+      const {data}=await api(`plugins/${encodeURIComponent(plugin)}/bridge/action`,{
+        key:'hermes-cards',companyId,params:{companyId,op,mode,nonce:preview?.nonce,confirm:op==='enable'},
+      })
+      if (op==='preview' && data?.nonce) show(data)
+      else if (modes.some(([key])=>key===data?.mode)) set(data.mode)
+      else throw Error()
+    } catch {say('Não foi possível confirmar. Confira o vínculo e a autorização, depois atualize o estado.')}
+    finally{lock(false)}
+  }
+  React.useEffect(()=>{act('status')},[companyId,tenant])
+  return <fieldset disabled={busy}>
+    <legend>Cartões · quadro exclusivo {tenant}</legend>
+    <p>{active===null?'Verificando…':active==='off'?'Sincronização desligada.':`Sincronização autorizada: ${modes.find(([k])=>k===active)[1]}.`}</p>
+    {active==='off' && <>
+      <label>Direção <select value={mode} onChange={e=>{choose(e.target.value);show(null)}}>
+        {modes.slice(1).map(([k,label])=><option key={k} value={k}>{label}</option>)}
+      </select></label>
+      <p>{modes.find(([k])=>k===mode)[2]} A prévia lê os cartões sem alterá-los. A autorização vale também para cartões futuros durante esta sessão.</p>
+      <button type="button" onClick={()=>act('preview')}>Prévia dos cartões</button>
+      {preview && <div><p>Criações: {preview.created} · atualizações: {preview.updated} · sem mudança: {preview.unchanged}</p>
+        <button type="button" onClick={()=>act('enable')}>Autorizar sincronização neste quadro</button>
+        <button type="button" onClick={()=>act('off')}>Cancelar prévia</button></div>}
+    </>}
+    {active!=='off' && <button type="button" onClick={()=>act('off')}>Desligar cartões</button>}
+    {error && <p role="alert">{error} <button type="button" onClick={()=>act('status')}>Atualizar estado</button></p>}
+  </fieldset>
+}
+
 function DashboardLogin({ companyId, plugin, returning }) {
   const [paired, select] = React.useState(null)
+  const [providerUrl, provider] = React.useState(null)
   const [linked, migration] = React.useState(false)
   const [status, report] = React.useState('')
   const [pending, wait] = React.useState(false)
@@ -184,17 +219,19 @@ function DashboardLogin({ companyId, plugin, returning }) {
     if (current.current) return
     const controller = new AbortController()
     current.current = controller
+    provider(null)
     wait(true)
     report(mode === 'revoke' ? 'Revogando…' : mode === 'resume' ? 'Verificando autorização, rota e perfil…' : 'Confirme a empresa e o perfil no Hermes.')
     try {
       const result = await startSignIn(api, plugin, companyId, controller.signal, mode)
       if (result.redirecting) return
+      provider(result.providerUrl)
       if (result.paired || result.revoked) migration(!!result.linked)
       select(result.paired && (result.providerReady || result.linked) ? result : null)
       report(result.denied ? 'Conexão recusada.' : result.revoked ? 'Consentimento revogado.' :
-        `Autenticado no Hermes. Perfil ${result.profile} confirmado no grupo ${result.tenant}. Cartões desligados. ` + (result.providerReady
+        `Autenticado no Hermes. Perfil ${result.profile} confirmado no grupo ${result.tenant}. ` + (result.providerReady
           ? 'Revise a migração separadamente.'
-          : 'Provedor indisponível. Migração bloqueada. Reconecte quando o modelo local responder.'))
+          : 'Provedor indisponível. Migração bloqueada. ' + (result.providerUrl ? 'Autorize o provedor no Hermes e use Reconectar.' : 'Reconecte quando o modelo local responder.')))
     } catch {
       if (mode === 'revoke') select(null)
       report(controller.signal.aborted ? 'Cancelado.' : mode === 'revoke' ? 'Limpeza não confirmada. Se o CEO usa a rota, reconecte e reverta a migração antes de repetir a revogação.' : 'Autorização não confirmada. Se já autorizou, use Reconectar. Se expirou, entre novamente. Se AGENTS.md mudou, revogue o consentimento anterior antes de entrar novamente.')
@@ -204,7 +241,7 @@ function DashboardLogin({ companyId, plugin, returning }) {
     }
   }
   return <div>
-    <p>Use sua conta somente na janela do Hermes. A configuração inativa anterior será guardada para a desconexão. Os cartões continuam desligados.</p>
+    <p>Use sua conta somente na janela do Hermes. A configuração inativa anterior será guardada para a desconexão. Entrar não ativa cartões.</p>
     <button type="button" disabled={pending} onClick={() => run('begin')}>Entrar no Hermes</button>
     <button type="button" disabled={pending} onClick={() => run('tab')}>Entrar nesta aba</button>
     <button type="button" disabled={pending} onClick={() => run('resume')}>Reconectar</button>
@@ -212,7 +249,9 @@ function DashboardLogin({ companyId, plugin, returning }) {
       <button type="button" disabled={linked} onClick={() => run('revoke')}>Revogar consentimento</button>}
     {linked && <p>Reverta a migração antes de desconectar para não deixar o CEO sem acesso.</p>}
     <p role="status">{status}</p>
+    {providerUrl && <a href={providerUrl} target="_blank" rel="noreferrer">Autorizar provedor no Hermes</a>}
     {paired && <SwitchStep key={paired.profile} plugin={plugin} companyId={companyId} pairedProfile={paired.profile} linked={paired.linked} migration={migration} />}
+    {paired && linked && !pending && <BoardConsent key={paired.tenant} companyId={companyId} plugin={plugin} tenant={paired.tenant} />}
   </div>
 }
 

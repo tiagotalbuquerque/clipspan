@@ -4,6 +4,7 @@ import { registerLeadership } from './leadership.js'
 import { localAuthority } from './local-authority.js'
 import { switchAgent } from './switch-agent.js'
 import { consentAction, confirmGroup } from './consent-action.js'
+import { cardConsent, cardLink } from './cards.js'
 import { dashboardAddress } from './dashboard.js'
 import { groupClient, groupOffer, pluginHome } from './group.js'
 
@@ -12,7 +13,7 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 
 // A scheduled invocation carries no company context. Discover configuration,
 // not issues, and only accept each company's own opt-in for that company.
-async function routes(ctx) {
+async function routes(ctx,configured) {
   const ids = new Set(),
     tenants = new Map(),
     companies = new Map(),
@@ -25,11 +26,18 @@ async function routes(ctx) {
     for (const { id } of page) {
       if (!uuid.test(id) || ids.has(id) || ids.size >= 10000) throw new Error('Invalid company')
       ids.add(id)
+      // Jobs have proactive access only to companies delivered by configChanged.
+      if (configured.size && !configured.has(id)) continue
       const config = await ctx.config.get(id)
       for (const route of Array.isArray(config?.companies) ? config.companies : []) {
         if (route?.companyId !== id) continue
         if (!reserved.has(route.tenant)) reserved.set(route.tenant, new Set())
         reserved.get(route.tenant).add(id)
+      }
+      if (config?.localGrant && config.switchGateway?.startsWith('http://127.0.0.1:18642/p/')) {
+        if (config.enabled === false && config.companies?.length===1 && config.companies[0].companyId===id)
+          selected.push({companyId:id,tenant:config.companies[0].tenant,mode:'signin',config})
+        continue // A sign-in never falls back to a legacy connection.
       }
       if (config?.enabled !== true) continue
       if (!Array.isArray(config.companies)) throw new Error('Invalid mapping')
@@ -79,10 +87,13 @@ function exclusive(cfg, companyId, names) {
 }
 
 export function makePlugin(deps) {
+  const configured = new Set()
   return definePlugin({
     multiCompanyConfig: true,
     // Config is read live. Preserve the short-lived preview across the admin POST.
-    async onConfigChanged() {},
+    async onConfigChanged(_,context) {
+      if(uuid.test(context?.companyId)) configured.add(context.companyId)
+    },
     async setup(ctx) {
       const local = localAuthority(ctx, deps?.pairHome)
       const home = deps?.pairHome ?? pluginHome
@@ -96,7 +107,20 @@ export function makePlugin(deps) {
         )
           throw Error('Not authorized')
       }
-      ctx.actions.register('hermes-signin', consentAction(ctx, home, requireOperator))
+      const change = switchAgent(ctx,home)
+      const cards = cardConsent(ctx,cardLink(ctx,home,change))
+      const signin = consentAction(ctx, home, requireOperator)
+      ctx.actions.register('hermes-signin', (params,context)=>cards.exclusive(context.companyId,async()=>{
+        const result=await signin(params,context)
+        if (['exchange','revoke'].includes(params.op)) await cards.off(context.companyId)
+        return result
+      }))
+      ctx.actions.register('hermes-cards',async(params,context)=>{
+        requireOperator(params,context)
+        const record=await ctx.state.get({scopeKind:'company',scopeId:context.companyId,namespace:'leadership',stateKey:'consent-v1'})
+        if (record?.scope?.operator!==context.actor.userId) throw Error('Not authorized')
+        return cards.action(params,context)
+      })
       ctx.actions.register('setup-status', async (params, context) => {
         requireOperator(params, context)
         // Presence is not approval. Never resolve credentials just to render setup.
@@ -183,7 +207,11 @@ export function makePlugin(deps) {
       })
       const authority = deps?.leadership ?? local
       const leadershipReady = registerLeadership(ctx, {
-        switchAgent: switchAgent(ctx, home),
+        switchAgent: (params,context,key)=>cards.exclusive(context.companyId,async()=>{
+          const result=await change(params,context,key)
+          if (params.op==='switch:undo') await cards.off(context.companyId)
+          return result
+        }),
         ...authority,
         async open(options) {
           const { companyId, tenant } = options.base
@@ -217,7 +245,7 @@ export function makePlugin(deps) {
         if (!['schedule', 'manual'].includes(job.trigger) || busy) return
         busy = true
         try {
-          const selected = await routes(ctx)
+          const selected = await routes(ctx,configured)
           if (!selected.length) return
           const { hermes, sync } =
             deps?.hermes && deps?.sync
@@ -228,6 +256,10 @@ export function makePlugin(deps) {
                 }
           for (const { companyId, tenant, mode, config } of selected) {
             try {
+              if (mode==='signin') {
+                await cards.run(companyId)
+                continue
+              }
               if (!(await leadershipReady({ companyId, tenant, config }))) {
                 ctx.logger.warn('Clipspan: liderança não verificada', { companyId })
                 continue

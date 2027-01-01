@@ -1,5 +1,8 @@
 """Only the gated primary Hermes session can approve a Clipspan request."""
 import html
+import asyncio
+import os
+import sys
 import hmac
 import re
 import secrets
@@ -14,6 +17,9 @@ from hermes_constants import get_hermes_home
 spec = importlib.util.spec_from_file_location('clipspan_consent', Path(__file__).with_name('consent.py'))
 consent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(consent)
+provider_spec = importlib.util.spec_from_file_location('clipspan_provider', Path(__file__).with_name('provider.py'))
+provider = importlib.util.module_from_spec(provider_spec)
+provider_spec.loader.exec_module(provider)
 router = APIRouter()
 root = Path(get_hermes_home()) / 'clipspan'
 csrf_key = secrets.token_bytes(32)
@@ -62,7 +68,8 @@ def eligible(scope, identity):
                   and p.name not in ('default', 'hermes', 'new')
                   and not p.is_symlink() and p.is_dir() and not p.stat().st_mode & 0o077
                   and not (root.parent/'profiles'/p.name).exists() and not (root.parent/'profiles'/p.name).is_symlink()
-                  and not (p/'auth.json').exists() and not (p/'auth.json').is_symlink()
+                  and (not (p/'auth.json').exists() or (managed == p.name and (p/'.clipspan-provider').is_file()))
+                  and not (p/'auth.json').is_symlink()
                   and not (p/'.env').is_symlink() and not (p/'config.yaml').is_symlink()
                   and (p / 'SOUL.md').is_file() and not (p / 'SOUL.md').is_symlink()
                   and (p.name == managed if managed else not (p / '.env').exists()))
@@ -87,6 +94,70 @@ def pending(request, state):
     return db, scope, consent.digest(json.dumps([session.provider, session.issuer, session.user_id]))
 
 
+logins = {}
+
+
+async def finish_login(child, home):
+    try:
+        await asyncio.wait_for(child.wait(),900)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
+    finally:
+        logins.pop(home,None)
+
+
+@router.get('/provider/{name}')
+@router.post('/provider/{name}')
+async def authorize_provider(request: Request, name: str):
+    session = getattr(request.state,'session',None)
+    origins = json.loads((root/'origins.json').read_text())
+    if not (session and session.user_id and session.provider and getattr(request.app.state,'auth_required',False)
+            and request.headers.get('host') == origins['hermes'].split('://')[1]
+            and re.fullmatch('[a-z][a-z0-9_-]{0,62}',name)):
+        raise HTTPException(403)
+    identity = consent.digest(json.dumps([session.provider,session.issuer,session.user_id]))
+    try:
+        home, _, stamp = provider.destination(root,name,identity)
+    except (PermissionError,ValueError,KeyError,OSError):
+        raise HTTPException(403) from None
+    csrf = proof('provider:'+stamp,identity)
+    if request.method == 'GET':
+        return HTMLResponse(f'<meta charset=utf-8><h1>Autorizar OpenAI Codex no Hermes</h1>'
+            f'<p>Empresa {home.parents[2].name} · perfil {name}. Esta ação seleciona {provider.MODEL} neste perfil. '
+            'Use apenas uma conta autorizada. A execução posterior do CEO pode consumir sua cota. '
+            'O login não envia tarefas nem inicia a migração.</p>'
+            f'<form method=post><button name=allow value="{csrf}">Entrar no provedor</button></form>'
+            '<p>Para recusar, feche esta janela.</p>',headers=headers)
+    if (request.headers.get('origin') != origins['hermes'] or home in logins or
+            not hmac.compare_digest(await request.body(),('allow='+csrf).encode())):
+        raise HTTPException(403)
+    base = home.parents[2]
+    env = {k:os.environ[k] for k in ('PATH','UV_CACHE_DIR','HERMES_RUNTIME_DIR','PYTHONPATH') if k in os.environ}
+    env.update(HOME=str(base),HERMES_HOME=str(home),TMPDIR=str(base))
+    logins[home] = None
+    child = None
+    try:
+        child = await asyncio.create_subprocess_exec(sys.executable,'-Bu',str(Path(__file__).with_name('provider.py')),
+            identity,stamp,env=env,cwd=base,stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        code = (await asyncio.wait_for(child.stdout.readline(),25)).strip().decode('ascii')
+        consent.check(re.fullmatch('[A-Z0-9-]{6,20}',code))
+        logins[home] = asyncio.create_task(finish_login(child,home))
+    except BaseException:
+        logins.pop(home,None)
+        if child and child.returncode is None:
+            child.kill()
+            await child.wait()
+        raise HTTPException(503) from None
+    return HTMLResponse('<meta charset=utf-8><h1>Confirme no provedor</h1>'
+        f'<p>Use <strong>{code}</strong> somente em <a rel="noreferrer" target="_blank" '
+        'href="https://auth.openai.com/codex/device">auth.openai.com/codex/device</a>. '
+        'Não compartilhe o código. Após aprovar, volte ao Clipspan e clique em Reconectar. '
+        'Se não deseja autorizar, não confirme no provedor.</p>',headers=headers)
+
+
 @router.get('/consent/{state}')
 async def show(request: Request, state: str):
     db, scope, identity = pending(request, state)
@@ -103,7 +174,7 @@ async def show(request: Request, state: str):
     model = json.loads((root / 'origins.json').read_text()).get('model')
     notice = ('Modelo local: ' + html.escape(model['default']) + '. Ao criar, o Hermes configura este modelo. '
               'Autoriza testar a resposta com uma frase fixa, sem enviar cartões.' if model else
-              'Sem modelo local autorizado. É possível parear, mas não migrar.')
+              'Após parear, autorize o provedor separadamente no Hermes. Sem provedor não há migração.')
     return HTMLResponse('<meta charset=utf-8><title>Clipspan</title><h1>Conectar ao Hermes</h1>'
                         f'<dl>{fields}</dl><p>Cartões desligados. A migração exige revisão separada.</p>'
                         '<form method=post><button name=decision value=deny>Negar</button></form>'
